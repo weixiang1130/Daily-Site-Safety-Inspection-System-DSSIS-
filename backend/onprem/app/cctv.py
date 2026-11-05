@@ -136,3 +136,33 @@ def snap_cameras() -> List[dict]:
     """設定中的畫面清單（不含網址帳密），依設定順序：[{camera, label}]。"""
     return [{"camera": f"{s['name']}-{ch}", "label": s["labels"].get(ch)}
             for s in snap_sources() for ch in s["channels"]]
+
+
+# ---------------------------------------------------------------------------
+# 即時監看（frontend/cctv-live.html）：隨機截圖那幾個畫面的即時取像。
+#
+# 與上面牆面用的 snapshot() 分開：那支只認 CAM_URL 一台主機的頻道編號，
+# 這裡的畫面跨兩台主機，以「主機名-頻道」（A-9）識別。不是串流影片，是定時
+# 取靜態畫面——NVR 的串流要另外轉檔，取像則是現成的 snapshot.cgi。
+# ---------------------------------------------------------------------------
+LIVE_CACHE_SEC = 3
+_live_cache: Dict[str, Tuple[float, bytes]] = {}
+
+
+def live_snapshot(camera: str) -> Tuple[bytes, float]:
+    """取即時畫面，回傳 (影像, 取像時間 epoch)。只接受設定中的畫面。"""
+    for s in snap_sources():
+        for ch in s["channels"]:
+            if f"{s['name']}-{ch}" == camera:
+                now = time.time()
+                with _lock:
+                    hit = _live_cache.get(camera)
+                    if hit and now - hit[0] < LIVE_CACHE_SEC:
+                        return hit[1], hit[0]
+                img = fetch_jpeg(s["url"], ch, s["user"], s["password"])
+                at = time.time()
+                with _lock:
+                    _live_cache[camera] = (at, img)
+                return img, at
+    # 不接受任意畫面：這個值來自網址，放行等於讓外部掃描 NVR 的頻道
+    raise ValueError(f"畫面 {camera} 不在設定內")

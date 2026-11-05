@@ -913,6 +913,31 @@ def cctv_hazards_overview(request: Request, day: Optional[str] = None,
     return cctv_hazards.overview(db, d, hazards_section(wl))
 
 
+@app.get("/api/cctv/live/{camera}")
+def cctv_live(camera: str, request: Request):
+    """即時監看用：隨機截圖設定中的畫面，即時取一張（伺服器端快取 3 秒）。"""
+    _cctv_gate(request)
+    try:
+        data, at = cctv.live_snapshot(camera)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:                              # noqa: BLE001
+        # 例外原文可能含主機位址，只進伺服器記錄
+        print(f"[cctv] 即時畫面 {camera} 取像失敗：{e}")
+        raise HTTPException(status_code=503, detail="取像失敗，請查看伺服器記錄")
+    return Response(content=data, media_type="image/jpeg", headers={
+        "Cache-Control": "no-store",
+        # 前端據此顯示「幾秒前」，看得出畫面是不是卡住了
+        "X-Captured-At": datetime.fromtimestamp(at).isoformat(timespec="seconds"),
+    })
+
+
+@app.get("/api/cctv/live-cameras")
+def cctv_live_cameras(request: Request):
+    _cctv_gate(request)
+    return {"cameras": cctv.snap_cameras()}
+
+
 @app.get("/api/cctv-hazards/snapshot/{snapshot_id}")
 def cctv_hazards_snapshot(snapshot_id: int, request: Request, db: Session = Depends(get_db)):
     _cctv_gate(request)
