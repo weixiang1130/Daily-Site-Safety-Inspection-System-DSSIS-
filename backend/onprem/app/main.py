@@ -31,9 +31,9 @@ from .hazard import (LEVEL_LABEL, level_of, station_level,  # noqa: E402
 from .heat_guidance import heat_guidance
 from .noise_guidance import noise_guidance, period_alarms
 from .work_hazards import guide_of, hazards_of
-from . import cctv
+from . import cctv, cctv_hazards
 from .db import (
-    BASE_DIR, Coordination, CoordinationAttendee, DeviceReading, Finding, FormItem,
+    BASE_DIR, CctvSnapshot, Coordination, CoordinationAttendee, DeviceReading, Finding, FormItem,
     FormTemplate, Inspection, InspectionResult, NewsItem, PlannedTask, SessionLocal,
     Signature, Site, User,
     Vendor, WorkLog, db_info, init_db,
@@ -96,6 +96,8 @@ BRANDING = {
     # 這一側有即時的 /api/dashboard，前端走即時查詢而不是讀快照。
     # 雲端那側為 True（只有地端推上去的快照可讀）。
     "wallboard": False,
+    # 監視器危害主畫面（app/cctv_hazards.py）：有設定隨機截圖才在首頁顯示入口
+    "cctv_hazards": bool(os.environ.get("CCTV_SNAP_SOURCES", "").strip()),
 }
 
 # 戰情室大螢幕是否免登入。放在公司內網時可設為 true（大螢幕不必有人登入）；
@@ -887,6 +889,51 @@ def cctv_snapshot(request: Request, channel: int = 0):
         # 已經在伺服器端做了短暫快取，瀏覽器再自行快取會讓畫面停住不動
         headers={"Cache-Control": "no-store"},
     )
+
+
+# ---------------------------------------------------------------------------
+# 監視器危害主畫面：隨機截圖＋AI 初判（見 docs/監視器危害辨識.md）
+#
+# 截圖含現場人員影像，權限比照即時監視器畫面（牆面公開模式或登入）。
+# ---------------------------------------------------------------------------
+def _cctv_gate(request: Request):
+    if not PUBLIC_DASHBOARD and not current_user(request):
+        raise HTTPException(status_code=401, detail="請先登入")
+
+
+@app.get("/api/cctv-hazards")
+def cctv_hazards_overview(request: Request, day: Optional[str] = None,
+                          db: Session = Depends(get_db)):
+    _cctv_gate(request)
+    try:
+        d = date.fromisoformat(day) if day else date.today()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="日期格式應為 YYYY-MM-DD")
+    wl, _ = worklog_section(db, d)
+    return cctv_hazards.overview(db, d, hazards_section(wl))
+
+
+@app.get("/api/cctv-hazards/snapshot/{snapshot_id}")
+def cctv_hazards_snapshot(snapshot_id: int, request: Request, db: Session = Depends(get_db)):
+    _cctv_gate(request)
+    detail = cctv_hazards.snapshot_detail(db, snapshot_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="查無此截圖")
+    return detail
+
+
+@app.get("/api/cctv-hazards/image/{snapshot_id}")
+def cctv_hazards_image(snapshot_id: int, request: Request, db: Session = Depends(get_db)):
+    _cctv_gate(request)
+    s = db.get(CctvSnapshot, snapshot_id)
+    root = os.path.realpath(UPLOAD_DIR)
+    full = os.path.realpath(os.path.join(UPLOAD_DIR, s.file_path)) if s else ""
+    if not s or not full.startswith(root + os.sep) or not os.path.isfile(full):
+        # 檔案可能已依保留天數刪除，判讀紀錄還在
+        raise HTTPException(status_code=404, detail="截圖檔已不存在")
+    # 截圖拍完就不會變，可以放心讓瀏覽器快取
+    return FileResponse(full, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=86400"})
 
 
 # 雲端同步用的佔位帳號。它只是為了滿足 inspector_id 的外鍵限制而存在，

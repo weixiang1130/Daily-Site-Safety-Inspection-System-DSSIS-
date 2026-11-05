@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>監視器危害總覽</title>
+<link rel="stylesheet" href="/static/brand.css">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .head-row { display:flex; flex-wrap:wrap; align-items:baseline; gap:var(--sp-3); justify-content:space-between; }
+  .meta { color:var(--text-muted); font-size:var(--fs-sm); }
+  .compare { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:var(--sp-4); }
+  .compare h2 { font-size:var(--fs-h3); margin:0 0 var(--sp-2); }
+  .compare .hint { font-size:var(--fs-xs); color:var(--text-muted); margin:0 0 var(--sp-3); }
+  .chips { display:flex; flex-wrap:wrap; gap:var(--sp-2); }
+  .chip { border:1px solid var(--border); border-radius:var(--radius-sm); padding:4px 10px; font-size:var(--fs-sm); background:var(--bg-surface); }
+  .chip small { color:var(--text-muted); margin-left:4px; }
+  .chip.seen { border-color:var(--border-strong); }
+  .chip.s3 { background:var(--critical-100); color:var(--critical-600); border-color:transparent; }
+  .chip.s2 { background:var(--warn-100); color:var(--warn-600); border-color:transparent; }
+  .chip.s1 { background:var(--ok-100); color:var(--ok-600); border-color:transparent; }
+  .chip .new { font-size:var(--fs-xs); margin-left:6px; text-decoration:underline; }
+  .high-list { margin:0; padding-left:1.2em; }
+  .high-list li { margin-bottom:var(--sp-2); cursor:pointer; }
+  .cams { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:var(--sp-4); }
+  .cam { border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; background:var(--bg-surface); border-top:4px solid var(--border); }
+  .cam.r3 { border-top-color:var(--critical-600); }
+  .cam.r2 { border-top-color:var(--warn-600); }
+  .cam.r1 { border-top-color:var(--ok-600); }
+  .cam img { width:100%; aspect-ratio:16/9; object-fit:cover; display:block; cursor:zoom-in; background:var(--bg-sunken); }
+  .cam .noimg { aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:var(--text-muted); background:var(--bg-sunken); }
+  .cam .body { padding:var(--sp-3); font-size:var(--fs-sm); }
+  .cam .title { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-2); margin-bottom:var(--sp-2); }
+  .cam .title b { font-size:var(--fs-body); }
+  .cam ul { margin:var(--sp-2) 0 0; padding-left:1.1em; }
+  .cam li { margin-bottom:4px; }
+  .dots { display:flex; gap:4px; flex-wrap:wrap; margin-top:var(--sp-2); }
+  .dot { font-size:var(--fs-xs); padding:1px 6px; border-radius:var(--radius-sm); border:1px solid var(--border); cursor:pointer; color:var(--text-muted); }
+  .dot.r3 { background:var(--critical-100); color:var(--critical-600); }
+  .dot.r2 { background:var(--warn-100); color:var(--warn-600); }
+  .dot.r1, .dot.r0 { background:var(--ok-100); color:var(--ok-600); }
+  .dot.on { outline:2px solid var(--accent); }
+  .lvl { font-size:var(--fs-xs); padding:2px 8px; border-radius:var(--radius-sm); white-space:nowrap; }
+  .lvl.r3 { background:var(--critical-600); color:#fff; }
+  .lvl.r2 { background:var(--warn-100); color:var(--warn-600); }
+  .lvl.r1, .lvl.r0 { background:var(--ok-100); color:var(--ok-600); }
+  .lvl.na { background:var(--bg-sunken); color:var(--text-muted); }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; padding:var(--sp-4); z-index:50; }
+  .modal.hidden { display:none; }
+  .modal .box { background:var(--bg-surface); border-radius:var(--radius); max-width:1200px; width:100%; max-height:95vh; overflow:auto; display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); }
+  .modal img { width:100%; display:block; }
+  .modal .info { padding:var(--sp-4); font-size:var(--fs-sm); }
+  .modal .basis { color:var(--text-muted); font-size:var(--fs-xs); }
+  @media (max-width:900px) { .modal .box { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand" id="brand"></div>
+  <div class="spacer"></div>
+  <a href="/static/home.html"><button class="ghost">首頁</button></a>
+</div>
+
+<div class="wrap">
+  <div class="page-head">
+    <div class="eyebrow">CCTV Hazard Review</div>
+    <div class="head-row">
+      <h1>監視器危害總覽</h1>
+      <label class="meta">日期 <input type="date" id="day"></label>
+    </div>
+    <p class="lede">上班時間隨機截圖，由 AI 判讀職安危害。<b>AI 初判、供安衛人員複核</b>，不是缺失紀錄；
+      要開缺失請到現場確認後另行填報。</p>
+    <p class="meta" id="status">載入中…</p>
+  </div>
+
+  <div class="compare">
+    <div class="card">
+      <h2>依今日出工應注意</h2>
+      <p class="hint">由 LINE 出工回報的工種與施作項目推定。外框加深＝畫面上也看到了。</p>
+      <div class="chips" id="expected"></div>
+    </div>
+    <div class="card">
+      <h2>畫面實際看到</h2>
+      <p class="hint">今日已判讀截圖的危害累計，顏色＝最高嚴重度。標「計畫外」＝出工回報推不出來的。</p>
+      <div class="chips" id="observed"></div>
+    </div>
+  </div>
+
+  <div class="card" id="highCard" style="display:none">
+    <h2 style="font-size:var(--fs-h3);margin-top:0">今日高風險項目</h2>
+    <ol class="high-list" id="high"></ol>
+  </div>
+
+  <div class="cams" id="cams"></div>
+</div>
+
+<div class="modal hidden" id="modal">
+  <div class="box">
+    <div><img id="mImg" alt="截圖"></div>
+    <div class="info" id="mInfo"></div>
+  </div>
+</div>
+
+<script src="/static/common.js"></script>
+<script>
+const RISK = { 0: '無明顯危害', 1: '低', 2: '中', 3: '高' };
+const lvlTag = (r, reviewed) => !reviewed ? '<span class="lvl na">待判讀</span>'
+  : r == null ? '<span class="lvl na">無法判讀</span>'
+  : `<span class="lvl r${r}">${RISK[r]}</span>`;
+const hm = iso => iso ? iso.slice(11, 16) : '—';
+let selected = {};          // 畫面 → 使用者點選的歷史截圖 id
+
+function camHtml(c) {
+  const pickId = selected[c.camera];
+  const s = c.latest;
+  const label = c.label ? `<span class="meta">${esc(c.label)}</span>` : '';
+  if (!s) {
+    return `<div class="cam"><div class="noimg">今天尚無截圖</div>
+      <div class="body"><div class="title"><b>${esc(c.camera)}</b>${label}</div></div></div>`;
+  }
+  const fs = s.findings || [];
+  const list = !s.reviewed ? '<p class="meta">剛拍攝，等待判讀</p>'
+    : s.usable === false ? `<p class="meta">畫面無法判讀：${esc(s.scene || '')}</p>`
+    : fs.length ? `<ul>${fs.slice(0, 3).map(f => `<li><span class="lvl r${f.severity}">${f.severity_label}</span>
+        <b>${esc(f.category)}</b> ${esc(f.description)}</li>`).join('')}</ul>`
+      + (fs.length > 3 ? `<p class="meta">另有 ${fs.length - 3} 項，點圖看全部</p>` : '')
+    : '<p class="meta">未見明顯危害</p>';
+  const dots = c.history.map(h => `<span class="dot ${h.reviewed ? 'r' + (h.risk_level ?? 0) : ''} ${h.id === (pickId || s.id) ? 'on' : ''}"
+      data-cam="${esc(c.camera)}" data-id="${h.id}" title="${h.reviewed ? RISK[h.risk_level ?? 0] : '待判讀'}">${h.taken_at}</span>`).join('');
+  return `<div class="cam r${s.reviewed ? (s.risk_level ?? 0) : ''}">
+    <img src="/api/cctv-hazards/image/${s.id}" loading="lazy" data-id="${s.id}" alt="${esc(c.camera)} 截圖">
+    <div class="body">
+      <div class="title"><b>${esc(c.camera)}</b>${label}${lvlTag(s.risk_level, s.reviewed)}</div>
+      <div class="meta">${hm(s.taken_at)} 拍攝${s.people_count != null ? `・約 ${s.people_count} 人` : ''}
+        ${c.newer_unreviewed && !pickId ? '・有新截圖待判讀' : ''}</div>
+      ${s.work_items ? `<div class="meta">推定工項：${esc(s.work_items)}</div>` : ''}
+      ${list}
+      <div class="dots">${dots}</div>
+    </div></div>`;
+}
+
+async function load() {
+  const day = document.getElementById('day').value;
+  let d;
+  try {
+    d = await API.get('/api/cctv-hazards?day=' + encodeURIComponent(day));
+  } catch (e) {
+    document.getElementById('status').textContent = '載入失敗：' + e.message;
+    return;
+  }
+  document.getElementById('status').textContent =
+    `今日截圖 ${d.snapshot_count} 張・已判讀 ${d.reviewed_count} 張` +
+    (d.pending_count ? `・待判讀 ${d.pending_count} 張` : '') +
+    `・最新截圖 ${hm(d.last_snapshot_at)}・最新判讀 ${hm(d.last_review_at)}・每 5 分鐘自動更新`;
+
+  document.getElementById('expected').innerHTML = d.expected.length
+    ? d.expected.map(e => `<span class="chip ${e.observed ? 'seen' : ''}" title="${esc(e.sources.join('、'))}">
+        ${esc(e.label)}<small>${esc(e.sources.slice(0, 2).join('、'))}${e.sources.length > 2 ? '…' : ''}</small></span>`).join('')
+    : '<span class="meta">今日尚無出工回報，或工項推不出危害類別</span>';
+
+  document.getElementById('observed').innerHTML = d.observed.length
+    ? d.observed.map(o => `<span class="chip s${o.max_severity}" title="${esc(o.cameras.join('、'))}">
+        ${esc(o.category)} ${o.count} 項・${o.severity_label}${o.expected ? '' : '<span class="new">計畫外</span>'}</span>`).join('')
+    : '<span class="meta">尚無判讀結果</span>';
+
+  const hc = document.getElementById('highCard');
+  hc.style.display = d.high.length ? '' : 'none';
+  document.getElementById('high').innerHTML = d.high.map(h =>
+    `<li data-id="${h.snapshot_id}">${h.taken_at}・${esc(h.camera)}${h.label ? '（' + esc(h.label) + '）' : ''}・
+      <b>${esc(h.category)}</b>：${esc(h.description)}</li>`).join('');
+
+  // 使用者點過歷史時點的畫面，保留他的選擇（重新整理不跳回最新）
+  for (const c of d.cameras) {
+    const pick = selected[c.camera];
+    if (pick && c.history.some(h => h.id === pick) && pick !== c.latest?.id) {
+      try { c.latest = await API.get('/api/cctv-hazards/snapshot/' + pick); } catch (_) {}
+    }
+  }
+  document.getElementById('cams').innerHTML = d.cameras.map(camHtml).join('');
+}
+
+async function openDetail(id) {
+  const s = await API.get('/api/cctv-hazards/snapshot/' + id);
+  document.getElementById('mImg').src = '/api/cctv-hazards/image/' + id;
+  const fs = s.findings || [];
+  document.getElementById('mInfo').innerHTML = `
+    <div class="title" style="display:flex;justify-content:space-between;gap:8px">
+      <b>${esc(s.camera)}${s.label ? '（' + esc(s.label) + '）' : ''}</b>${lvlTag(s.risk_level, s.reviewed)}</div>
+    <p class="meta">${s.taken_at.replace('T', ' ')}${s.people_count != null ? `・約 ${s.people_count} 人` : ''}</p>
+    ${s.scene ? `<p><b>畫面：</b>${esc(s.scene)}</p>` : ''}
+    ${s.work_items ? `<p><b>推定工項：</b>${esc(s.work_items)}</p>` : ''}
+    ${!s.reviewed ? '<p class="meta">尚未判讀</p>' : fs.length ? '<ol>' + fs.map(f => `<li style="margin-bottom:10px">
+      <span class="lvl r${f.severity}">${f.severity_label}</span> <b>${esc(f.category)}</b>${f.location ? '〔' + esc(f.location) + '〕' : ''}
+      ${esc(f.description)}${f.suggestion ? `<br>建議：${esc(f.suggestion)}` : ''}
+      ${f.basis ? `<br><span class="basis">依據：${esc(f.basis)}</span>` : ''}</li>`).join('') + '</ol>'
+      : '<p>未見明顯危害。</p>'}
+    ${s.reviewer ? `<p class="basis">判讀：${esc(s.reviewer)}（規則 ${esc(s.prompt_version)}）・AI 初判，請現場確認</p>` : ''}
+    <button class="ghost" onclick="closeModal()">關閉</button>`;
+  document.getElementById('modal').classList.remove('hidden');
+}
+function closeModal() { document.getElementById('modal').classList.add('hidden'); }
+
+document.addEventListener('click', ev => {
+  const dot = ev.target.closest('.dot');
+  if (dot) { selected[dot.dataset.cam] = Number(dot.dataset.id); load(); return; }
+  const img = ev.target.closest('.cam img');
+  if (img) { openDetail(img.dataset.id); return; }
+  const li = ev.target.closest('.high-list li');
+  if (li) { openDetail(li.dataset.id); return; }
+  if (ev.target.id === 'modal') closeModal();
+});
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeModal(); });
+
+(async () => {
+  renderBrand('system_name');
+  const dayEl = document.getElementById('day');
+  dayEl.value = today();
+  // 停在「今天」的畫面跨日時自動換到新的一天（牆上的機器不會有人去換日期）；
+  // 使用者自己選了別天就不動
+  let followToday = true;
+  dayEl.addEventListener('change', () => { followToday = dayEl.value === today(); selected = {}; load(); });
+  await load();
+  setInterval(() => {
+    if (followToday && dayEl.value !== today()) { dayEl.value = today(); selected = {}; }
+    load();
+  }, 5 * 60 * 1000);
+})();
+</script>
+</body>
+</html>

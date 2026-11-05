@@ -46,7 +46,7 @@ import sys
 from datetime import date, datetime, time as dtime, timedelta
 from typing import List, Optional, Tuple
 
-from app.cctv import fetch_jpeg
+from app.cctv import fetch_jpeg, snap_site_code as site_code, snap_sources as sources
 from app.db import BASE_DIR, CctvSnapshot, SessionLocal, init_db
 from collectors.config import env, load_env, log
 
@@ -65,30 +65,6 @@ def _hhmm(text: str) -> dtime:
 def _range(text: str) -> Tuple[dtime, dtime]:
     a, b = text.split("-")
     return _hhmm(a), _hhmm(b)
-
-
-def site_code() -> str:
-    return env("CCTV_SNAP_SITE") or env("PRIMARY_SITE_CODE") or "SITE"
-
-
-def sources() -> List[dict]:
-    """解析 CCTV_SNAP_SOURCES。格式錯直接丟例外——默默當成沒設定的話，
-    排程每 10 分鐘空轉、一張圖都沒有，卻沒有任何錯誤訊息。"""
-    raw = env("CCTV_SNAP_SOURCES")
-    if not raw:
-        return []
-    out = []
-    for s in json.loads(raw):
-        chans = [int(c) for c in s["channels"]]
-        out.append({
-            "name": str(s["name"]),
-            "url": s["url"],
-            "user": s.get("user") or env("CAM_USER"),
-            "password": s.get("password") or env("CAM_PASS"),
-            "channels": chans,
-            "labels": {int(k): v for k, v in (s.get("labels") or {}).items()},
-        })
-    return out
 
 
 def weekdays() -> set:

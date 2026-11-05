@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -102,3 +103,36 @@ def cached_age(channel: int) -> Optional[int]:
     with _lock:
         hit = _cache.get(channel)
     return int(time.time() - hit[0]) if hit else None
+
+
+# ---------------------------------------------------------------------------
+# 隨機截圖的畫面設定（CCTV_SNAP_SOURCES）。收集程式 collectors/cctv_snapshot.py
+# 與危害主畫面（app/cctv_hazards.py）共用這一份解析。
+# ---------------------------------------------------------------------------
+def snap_site_code() -> str:
+    return env("CCTV_SNAP_SITE") or env("PRIMARY_SITE_CODE") or "SITE"
+
+
+def snap_sources() -> List[dict]:
+    """解析 CCTV_SNAP_SOURCES。格式錯直接丟例外——默默當成沒設定的話，
+    排程每 10 分鐘空轉、一張圖都沒有，卻沒有任何錯誤訊息。"""
+    raw = env("CCTV_SNAP_SOURCES")
+    if not raw:
+        return []
+    out = []
+    for s in json.loads(raw):
+        out.append({
+            "name": str(s["name"]),
+            "url": s["url"],
+            "user": s.get("user") or env("CAM_USER"),
+            "password": s.get("password") or env("CAM_PASS"),
+            "channels": [int(c) for c in s["channels"]],
+            "labels": {int(k): v for k, v in (s.get("labels") or {}).items()},
+        })
+    return out
+
+
+def snap_cameras() -> List[dict]:
+    """設定中的畫面清單（不含網址帳密），依設定順序：[{camera, label}]。"""
+    return [{"camera": f"{s['name']}-{ch}", "label": s["labels"].get(ch)}
+            for s in snap_sources() for ch in s["channels"]]
