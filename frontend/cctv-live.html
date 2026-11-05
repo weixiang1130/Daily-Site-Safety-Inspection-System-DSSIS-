@@ -53,7 +53,7 @@
 <div class="bar">
   <h1>監視器即時監看</h1>
   <span class="clock" id="clock"></span>
-  <span class="ai" id="ai">AI 判讀載入中…</span>
+  <span class="ai" id="ai">判讀載入中…</span>
   <span class="spacer"></span>
   <a href="/static/cctv-hazards.html">危害總覽</a>
   <a href="/static/home.html">首頁</a>
@@ -75,7 +75,7 @@ function tileHtml(c) {
     <img alt="${esc(c.camera)} 即時畫面">
     <div class="off hidden">連線中…</div>
     <div class="ov top"><span class="name">${esc(c.camera)}<small>${esc(c.label || '')}</small></span>
-      <span class="badge" data-role="badge">AI 待判讀</span></div>
+      <span class="badge" data-role="badge">待判讀</span></div>
     <div class="ov bottom"><span class="hz" data-role="hz"></span><span style="display:flex;align-items:center;gap:6px"><span class="age" data-role="age"></span><span data-role="see"></span></span></div>
   </div>`;
 }
@@ -128,13 +128,13 @@ function tickAges() {
 async function refreshAi() {
   let d;
   try { d = await API.get('/api/cctv-hazards'); } catch (e) {
-    document.getElementById('ai').textContent = 'AI 判讀載入失敗'; return;
+    document.getElementById('ai').textContent = '判讀載入失敗'; return;
   }
   const hm = iso => iso ? iso.slice(11, 16) : '—';
   const chips = d.observed.slice(0, 5).map(o =>
     `<span class="chip s${o.max_severity}">${esc(o.category)} ${o.count}${o.expected ? '' : '・計畫外'}</span>`).join('');
   document.getElementById('ai').innerHTML =
-    `<span>AI 最新判讀 ${hm(d.last_review_at)}${d.pending_count ? `（待判讀 ${d.pending_count} 張）` : ''}</span>` +
+    `<span>最新判讀 ${hm(d.last_review_at)}${d.pending_count ? `（待判讀 ${d.pending_count} 張）` : ''}</span>` +
     (d.high.length ? `<span class="chip s3">今日高風險 ${d.high.length} 項</span>` : '') + chips;
   for (const c of d.cameras) {
     const t = tiles[c.camera];
@@ -145,11 +145,11 @@ async function refreshAi() {
     t.el.classList.remove('r1', 'r2', 'r3');
     const see = t.el.querySelector('[data-role=see]');
     if (!s || !s.reviewed) {
-      badge.className = 'badge'; badge.textContent = 'AI 待判讀'; hz.textContent = ''; see.innerHTML = ''; continue;
+      badge.className = 'badge'; badge.textContent = '待判讀'; hz.textContent = ''; see.innerHTML = ''; continue;
     }
     const r = s.risk_level ?? 0;
     badge.className = 'badge r' + r;
-    badge.textContent = `AI ${hm(s.taken_at)}・${s.usable === false ? '無法判讀' : RISK[r]}`;
+    badge.textContent = `${hm(s.taken_at)} 判讀・${s.usable === false ? '無法判讀' : RISK[r]}`;
     if (r >= 2) t.el.classList.add('r' + r);
     const fs = s.findings || [];
     // 疊在即時畫面上的是「那個時間點」的判讀，標出時間，避免被當成現在的狀況

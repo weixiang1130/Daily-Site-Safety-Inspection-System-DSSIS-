@@ -159,7 +159,6 @@ def snapshot_detail(db: Session, snapshot_id: int) -> Optional[dict]:
         "scene": rv.scene if rv else None,
         "work_items": rv.work_items if rv else None,
         "people_count": rv.people_count if rv else None,
-        "reviewer": rv.reviewer if rv else None,
         "prompt_version": rv.prompt_version if rv else None,
         "findings": [_finding_dict(f) for f in fs],
     }

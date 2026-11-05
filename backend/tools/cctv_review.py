@@ -42,6 +42,7 @@ UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 # 判讀規則版本：cctv_review_prompt.md 的判讀標準有實質修改時加一號。
 # 同一張圖每個版本各判一次，舊版判讀保留，可比對改版前後的差異。
 PROMPT_VERSION = "v2"    # v2：每項危害加畫面框 box（2026-11-05）
+REVIEWER = "排程判讀"
 
 # 危害類別＝工地看板與缺失統計共用的詞彙（work_hazards.GUIDE）＋「其他」。
 # 不讓模型自創類別：自由文字的類別無法統計。
@@ -146,7 +147,8 @@ def _box(raw, sid) -> dict:
 def cmd_record(path: str) -> str:
     with open(path, encoding="utf-8-sig") as f:
         data = json.load(f)
-    reviewer = data.get("reviewer") or "claude"
+    # 判讀來源一律記「排程判讀」：結果會給現場看，不顯示也不保存模型名稱
+    reviewer = REVIEWER
     results = data["results"]
 
     # 先全部驗證，再一次寫入：寫到一半才發現第 20 筆格式錯，前 19 筆已入庫，
@@ -268,7 +270,7 @@ def cmd_report(d: date) -> str:
     parts = [f"<!doctype html><meta charset='utf-8'><title>{d} 監視器危害辨識</title>",
              f"<style>{_CSS}</style>",
              f"<h1>{d} 監視器危害辨識（{e(site_code())}）</h1>",
-             f"<p class='meta'>AI 初判，供安衛人員複核；非缺失紀錄。判讀規則 {PROMPT_VERSION}。</p>",
+             f"<p class='meta'>初判結果，供安衛人員複核；非缺失紀錄。判讀規則 {PROMPT_VERSION}。</p>",
              f"<pre>{e(cmd_summary(d))}</pre>",
              f"<details><summary>當天出工回報</summary><pre>{e(work_context(d))}</pre></details>"]
     for sn, rv, fs in rows:

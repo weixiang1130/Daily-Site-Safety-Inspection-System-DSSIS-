@@ -602,7 +602,7 @@ class CctvHazardReview(Base):
     id = Column(Integer, primary_key=True)
     snapshot_id = Column(Integer, ForeignKey("cctv_snapshots.id"), nullable=False)
     prompt_version = Column(Unicode(16), nullable=False)  # 判讀規則版本（cctv_review.PROMPT_VERSION）
-    reviewer = Column(Unicode(64))                  # 判讀的模型名稱
+    reviewer = Column(Unicode(64))                  # 判讀來源（固定「排程判讀」，不存模型名稱）
     reviewed_at = Column(DateTime, default=datetime.now)
     usable = Column(Boolean, nullable=False, default=True)  # 畫面看不清／被遮／夜間＝False
     scene = Column(UnicodeText)                     # 畫面描述

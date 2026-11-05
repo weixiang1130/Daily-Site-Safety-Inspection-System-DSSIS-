@@ -85,7 +85,7 @@
       <h1>監視器危害總覽</h1>
       <label class="meta">日期 <input type="date" id="day"></label>
     </div>
-    <p class="lede">上班時間隨機截圖，由 AI 判讀職安危害。<b>AI 初判、供安衛人員複核</b>，不是缺失紀錄；
+    <p class="lede">上班時間隨機截圖，自動判讀職安危害。<b>初判結果、供安衛人員複核</b>，不是缺失紀錄；
       要開缺失請到現場確認後另行填報。</p>
     <p class="meta" id="status">載入中…</p>
   </div>
@@ -222,7 +222,7 @@ async function openDetail(id) {
       ${esc(f.description)}${f.suggestion ? `<br>建議：${esc(f.suggestion)}` : ''}
       ${f.basis ? `<br><span class="basis">依據：${esc(f.basis)}</span>` : ''}</li>`).join('') + '</ol>'
       : '<p>未見明顯危害。</p>'}
-    ${s.reviewer ? `<p class="basis">判讀：${esc(s.reviewer)}（規則 ${esc(s.prompt_version)}）・AI 初判，請現場確認</p>` : ''}
+    ${s.reviewed ? `<p class="basis">初判結果，請現場確認</p>` : ''}
     <button class="ghost" onclick="closeModal()">關閉</button>`;
   document.getElementById('modal').classList.remove('hidden');
 }

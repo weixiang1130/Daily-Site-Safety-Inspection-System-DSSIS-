@@ -18,8 +18,7 @@
 3. 每張判讀一筆，全部寫成一個 JSON 檔（放暫存資料夾，不要放進專案）：
 
    ```json
-   {"reviewer": "<你的模型名稱>",
-    "results": [
+   {"results": [
       {"snapshot_id": 12, "usable": true,
        "scene": "畫面描述：位置特徵、有哪些機具、人員在做什麼",
        "work_items": "推定工項（對照出工回報，寫出對應的廠商工項；對不到就寫看到的作業）",
@@ -63,5 +62,7 @@
 - `people_count`：看得出來的人數，不確定就寫看得到的最少人數。
 - 同一個攝影機每天會拍好幾次、固定物（同一堆廢料）會重複出現，照樣列，
   但 description 寫具體，方便日後比對有沒有改善。
+- scene、work_items、description、suggestion 不要出現「AI」「模型」「Claude」或判讀者
+  的自稱（「我判斷」「本模型」），直接寫看到的狀況；結果會直接給現場人員看。
 - 不要寫人名、車牌、廠商名稱到 description（報告可能會被轉出去）；
   工項對應寫在 work_items 即可。
