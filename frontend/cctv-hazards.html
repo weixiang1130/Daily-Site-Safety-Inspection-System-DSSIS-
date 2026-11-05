@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>監視器危害總覽</title>
+<title>監視器</title>
 <link rel="stylesheet" href="/static/brand.css">
 <link rel="stylesheet" href="/static/style.css">
 <style>
@@ -22,6 +22,8 @@
   .chip .new { font-size:var(--fs-xs); margin-left:6px; text-decoration:underline; }
   .high-list { margin:0; padding-left:1.2em; }
   .high-list li { margin-bottom:var(--sp-2); cursor:pointer; }
+  /* 撐滿整個畫面：6 個畫面一眼看完，不留兩側空白 */
+  .wrap.full { max-width:none; padding-left:clamp(16px,2.5vw,40px); padding-right:clamp(16px,2.5vw,40px); }
   .cams { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:var(--sp-4); }
   .cam { border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; background:var(--bg-surface); border-top:4px solid var(--border); }
   .cam.r3 { border-top-color:var(--critical-600); }
@@ -67,22 +69,63 @@
   .modal .shot { align-self:start; }
   .modal .info { padding:var(--sp-4); font-size:var(--fs-sm); }
   .modal .basis { color:var(--text-muted); font-size:var(--fs-xs); }
+  .rpt { display:inline-block; margin-left:6px; padding:1px 8px; border:1px solid var(--border, #ccc); border-radius:10px;
+         font-size:var(--fs-xs); color:inherit; text-decoration:none; white-space:nowrap; }
+  .rpt:hover { background:rgba(0,0,0,.06); }
   @media (max-width:900px) { .modal .box { grid-template-columns:1fr; } }
+
+  /* 頁籤：判讀結果／即時畫面（原「監視器即時監看」併進來） */
+  .tabs { display:flex; gap:var(--sp-2); align-items:center; margin:0 0 var(--sp-4); flex-wrap:wrap; }
+  .tabs button.tab { border-radius:999px; padding:6px 16px; }
+  .tabs button.tab.on { background:var(--slate-800, #243447); color:#fff; border-color:transparent; }
+  .tabs .spacer { flex:1; }
+
+  /* 即時畫面：畫面是主角，格子用深底 */
+  .live-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); grid-auto-rows:1fr; gap:6px;
+               height:calc(100vh - 230px); min-height:480px; }
+  /* 即時畫面時收起說明文字，把高度留給畫面 */
+  body.live .page-head .lede { display:none; }
+  .live-grid.focus { grid-template-columns:1fr; }
+  .live-grid.focus .tile:not(.on) { display:none; }
+  .live-grid:fullscreen { height:100vh; padding:6px; box-sizing:border-box; background:#0e1013; }
+  .tile { position:relative; background:#000; border-radius:6px; overflow:hidden; cursor:zoom-in; border:2px solid #1d2127; min-height:0; color:#e7e9ec; }
+  .live-grid.focus .tile { cursor:zoom-out; }
+  .tile.r3 { border-color:#e5484d; }
+  .tile.r2 { border-color:#d9a31a; }
+  .tile img { width:100%; height:100%; object-fit:contain; display:block; }
+  .ov { position:absolute; left:0; right:0; padding:6px 10px; display:flex; justify-content:space-between; align-items:flex-start; gap:8px; pointer-events:none; }
+  .ov.top { top:0; background:linear-gradient(rgba(0,0,0,.75), rgba(0,0,0,0)); }
+  .ov.bottom { bottom:0; background:linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.8)); align-items:flex-end; }
+  .tile .name { font-size:16px; font-weight:600; text-shadow:0 1px 2px #000; }
+  .tile .name small { font-weight:400; color:#c9ced5; margin-left:6px; }
+  .badge { font-size:13px; padding:2px 8px; border-radius:4px; background:#2a2f37; color:#c9ced5; white-space:nowrap; }
+  .badge.r3 { background:#e5484d; color:#fff; }
+  .badge.r2 { background:#d9a31a; color:#1b1300; }
+  .badge.r1, .badge.r0 { background:#2f7d4f; color:#fff; }
+  .tile .hz { font-size:14px; line-height:1.4; text-shadow:0 1px 2px #000; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+  .live-grid.focus .hz { -webkit-line-clamp:6; font-size:16px; }
+  .ov button.see { pointer-events:auto; color:#fff; background:rgba(229,72,77,.9); border:0; border-radius:4px; padding:2px 8px; font-size:13px; white-space:nowrap; margin-left:6px; cursor:pointer; }
+  .ov button.see.s2 { background:rgba(217,163,26,.95); color:#1b1300; }
+  .ov button.see.s1 { background:rgba(47,125,79,.95); }
+  .age { font-size:12px; color:#a9b0ba; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .age.stale { color:#ffb4b4; }
+  .off { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#ffb4b4; font-size:15px; background:rgba(0,0,0,.55); }
+  @media (max-width:900px) { .live-grid { grid-template-columns:repeat(2, minmax(0,1fr)); height:auto; grid-auto-rows:auto; } .tile { aspect-ratio:16/9; } }
 </style>
 </head>
 <body>
 <div class="topbar">
   <div class="brand" id="brand"></div>
   <div class="spacer"></div>
-  <a href="/static/cctv-live.html"><button class="ghost">即時監看</button></a>
+  <a href="/static/dashboard.html"><button class="ghost">工地看板</button></a>
   <a href="/static/home.html"><button class="ghost">首頁</button></a>
 </div>
 
-<div class="wrap">
+<div class="wrap full">
   <div class="page-head">
-    <div class="eyebrow">CCTV Hazard Review</div>
+    <div class="eyebrow">CCTV</div>
     <div class="head-row">
-      <h1>監視器危害總覽</h1>
+      <h1>監視器</h1>
       <label class="meta">日期 <input type="date" id="day"></label>
     </div>
     <p class="lede">上班時間隨機截圖，自動判讀職安危害。<b>初判結果、供安衛人員複核</b>，不是缺失紀錄；
@@ -90,6 +133,18 @@
     <p class="meta" id="status">載入中…</p>
   </div>
 
+  <div class="tabs" role="tablist">
+    <button class="ghost tab" type="button" data-view="review" role="tab">判讀結果</button>
+    <button class="ghost tab" type="button" data-view="live" role="tab">即時畫面</button>
+    <span class="spacer"></span>
+    <button class="ghost hidden" type="button" id="fullBtn">全螢幕</button>
+  </div>
+
+  <div id="viewLive" class="hidden">
+    <div class="live-grid" id="liveGrid"></div>
+  </div>
+
+  <div id="viewReview">
   <div class="compare">
     <div class="card">
       <h2>依今日出工應注意</h2>
@@ -109,6 +164,7 @@
   </div>
 
   <div class="cams" id="cams"></div>
+  </div>
 </div>
 
 <div class="modal hidden" id="modal">
@@ -191,7 +247,7 @@ async function load() {
   hc.style.display = d.high.length ? '' : 'none';
   document.getElementById('high').innerHTML = d.high.map(h =>
     `<li data-id="${h.snapshot_id}">${h.taken_at}・${esc(h.camera)}${h.label ? '（' + esc(h.label) + '）' : ''}・
-      <b>${esc(h.category)}</b>：${esc(h.description)}</li>`).join('');
+      <b>${esc(h.category)}</b>：${esc(h.description)}${rptLink(h.id)}${checkHtml(h.check)}</li>`).join('');
 
   // 使用者點過歷史時點的畫面，保留他的選擇（重新整理不跳回最新）
   for (const c of d.cameras) {
@@ -201,6 +257,8 @@ async function load() {
     }
   }
   document.getElementById('cams').innerHTML = d.cameras.map(camHtml).join('');
+  LAST = d;
+  liveOverlay();
 }
 
 async function openDetail(id) {
@@ -220,16 +278,174 @@ async function openDetail(id) {
     ${!s.reviewed ? '<p class="meta">尚未判讀</p>' : fs.length ? '<ol class="flist" style="list-style:none;padding-left:0">' + fs.map((f, i) => `<li data-i="${i}" style="margin-bottom:10px;padding:4px 6px">
       <span class="fnum">${i + 1}</span><span class="lvl r${f.severity}">${f.severity_label}</span> <b>${esc(f.category)}</b>${f.location ? '〔' + esc(f.location) + '〕' : ''}${f.box ? '' : ' <span class="basis">（無標示框）</span>'}
       ${esc(f.description)}${f.suggestion ? `<br>建議：${esc(f.suggestion)}` : ''}
-      ${f.basis ? `<br><span class="basis">依據：${esc(f.basis)}</span>` : ''}</li>`).join('') + '</ol>'
+      ${f.basis ? `<br><span class="basis">依據：${esc(f.basis)}</span>` : ''}${rptLink(f.id)}${checkHtml(f.check, true)}</li>`).join('') + '</ol>'
       : '<p>未見明顯危害。</p>'}
     ${s.reviewed ? `<p class="basis">初判結果，請現場確認</p>` : ''}
     <button class="ghost" onclick="closeModal()">關閉</button>`;
   document.getElementById('modal').classList.remove('hidden');
 }
+// 查核單：單一危害項目印出來到現場查核、手寫簽名（PDF 由伺服器即時產生）
+function rptLink(id) {
+  return id ? ` <a class="rpt" href="/api/cctv-hazards/finding/${id}/report.pdf" target="_blank" rel="noopener" title="產生這一項的現場查核單（PDF）">產生查核單</a>` : '';
+}
+// 現場查核狀態：屬實已開缺失／已排除；未處理的在缺失清單查核
+function checkHtml(c, withLink) {
+  if (c) return c.status === 'confirmed'
+    ? ` <span class="rpt" style="border-color:#e53935">已開立缺失 ${esc(c.finding_no || '')}</span>`
+    : ` <span class="rpt">已排除：${esc(c.note || '')}</span>`;
+  return withLink ? ' <a class="rpt" href="/static/findings.html" target="_blank" rel="noopener">到缺失清單查核</a>' : '';
+}
 function closeModal() {
   document.getElementById('modal').classList.add('hidden');
   if (new URLSearchParams(location.search).has('snap')) history.replaceState(null, '', location.pathname);
 }
+
+
+// ---------------------------------------------------------------------------
+// 即時畫面（原 cctv-live.html）
+// 不是串流影片：每個畫面取完一張、隔幾秒再取下一張（伺服器端另有 3 秒快取，
+// 開好幾個瀏覽器也不會加倍打 NVR）。切到「判讀結果」或頁面到背景就暫停。
+// ---------------------------------------------------------------------------
+const INTERVAL_MS = 5000, FOCUS_INTERVAL_MS = 2000, STALE_SEC = 60;
+const tiles = {};           // camera → { el, timer, at, url }
+let focused = null, liveOn = false, liveBuilt = false, LAST = null;
+
+function tileHtml(c) {
+  return `<div class="tile" data-cam="${esc(c.camera)}">
+    <img alt="${esc(c.camera)} 即時畫面">
+    <div class="off hidden">連線中…</div>
+    <div class="ov top"><span class="name">${esc(c.camera)}<small>${esc(c.label || '')}</small></span>
+      <span class="badge" data-role="badge">待判讀</span></div>
+    <div class="ov bottom"><span class="hz" data-role="hz"></span><span style="display:flex;align-items:center;gap:6px"><span class="age" data-role="age"></span><span data-role="see"></span></span></div>
+  </div>`;
+}
+
+async function refreshTile(cam) {
+  const t = tiles[cam];
+  clearTimeout(t.timer);
+  if (document.hidden || !liveOn) return;       // 回到前景／切回即時畫面時再接上
+  // 同一畫面只留一條取像迴圈：切換放大、回到前景都會再呼叫進來
+  if (t.busy) { t.again = true; return; }
+  t.busy = true;
+  const off = t.el.querySelector('.off');
+  try {
+    const r = await fetch('/api/cctv/live/' + encodeURIComponent(cam), { credentials: 'same-origin', cache: 'no-store' });
+    if (r.status === 401) { gotoLogin(); return; }
+    if (!r.ok) throw new Error(r.status === 503 ? '取像失敗' : r.statusText);
+    const url = URL.createObjectURL(await r.blob());
+    const img = t.el.querySelector('img');
+    img.onload = () => { if (t.url) URL.revokeObjectURL(t.url); t.url = url; };
+    img.src = url;
+    const at = r.headers.get('X-Captured-At');
+    t.at = at ? new Date(at) : new Date();
+    off.classList.add('hidden');
+  } catch (e) {
+    off.textContent = '畫面離線（' + e.message + '），自動重試中';
+    off.classList.remove('hidden');
+  }
+  t.busy = false;
+  const wait = t.again ? 0 : focused === cam ? FOCUS_INTERVAL_MS : (focused ? 30000 : INTERVAL_MS);
+  t.again = false;
+  t.timer = setTimeout(() => refreshTile(cam), wait);
+}
+const startAll = () => Object.keys(tiles).forEach((k, i) => setTimeout(() => refreshTile(k), i * 300));
+
+function tickAges() {
+  const now = Date.now();
+  for (const t of Object.values(tiles)) {
+    const el = t.el.querySelector('[data-role=age]');
+    if (!t.at) { el.textContent = ''; continue; }
+    const sec = Math.max(0, Math.round((now - t.at) / 1000));
+    el.textContent = sec < 5 ? '即時' : `${sec} 秒前`;
+    el.classList.toggle('stale', sec > STALE_SEC);
+  }
+}
+
+// 疊在即時畫面上的是「那個時間點」的判讀，標出時間，避免被當成現在的狀況；
+// 危害框畫在判讀截圖上（按「看標示」），不畫在即時畫面——人和機具早就移動了
+function liveOverlay() {
+  if (!LAST || !liveBuilt) return;
+  for (const c of LAST.cameras) {
+    const t = tiles[c.camera];
+    if (!t) continue;
+    const s = c.latest;
+    const badge = t.el.querySelector('[data-role=badge]');
+    const hz = t.el.querySelector('[data-role=hz]');
+    const see = t.el.querySelector('[data-role=see]');
+    t.el.classList.remove('r1', 'r2', 'r3');
+    if (!s || !s.reviewed) {
+      badge.className = 'badge'; badge.textContent = '待判讀'; hz.textContent = ''; see.innerHTML = ''; continue;
+    }
+    const r = s.risk_level ?? 0;
+    badge.className = 'badge r' + r;
+    badge.textContent = `${hm(s.taken_at)} 判讀・${s.usable === false ? '無法判讀' : RISK[r]}`;
+    if (r >= 2) t.el.classList.add('r' + r);
+    const fs = s.findings || [];
+    hz.textContent = fs.length
+      ? fs.slice(0, focused ? 6 : 2).map((f, i) => `${i + 1}【${f.severity_label}】${f.category}：${f.description}`).join('　')
+      : (s.usable === false ? '' : '未見明顯危害');
+    see.innerHTML = fs.length
+      ? `<button class="see s${fs[0].severity}" type="button" data-snap="${s.id}">看標示 ${fs.length} 項 ›</button>` : '';
+  }
+}
+
+function setFocus(cam) {
+  focused = cam;
+  document.getElementById('liveGrid').classList.toggle('focus', !!cam);
+  for (const [k, t] of Object.entries(tiles)) t.el.classList.toggle('on', k === cam);
+  liveOverlay();
+  if (cam) refreshTile(cam); else startAll();
+}
+
+async function buildLive() {
+  if (liveBuilt) return;
+  const grid = document.getElementById('liveGrid');
+  let cams;
+  try { cams = (await API.get('/api/cctv/live-cameras')).cameras; } catch (e) {
+    grid.innerHTML = `<p style="padding:20px">載入失敗：${esc(e.message)}</p>`; return;
+  }
+  if (!cams.length) { grid.innerHTML = '<p style="padding:20px">尚未設定監視器畫面（CCTV_SNAP_SOURCES）。</p>'; return; }
+  grid.innerHTML = cams.map(tileHtml).join('');
+  if (cams.length <= 4) grid.style.gridTemplateColumns = 'repeat(2, minmax(0,1fr))';
+  for (const el of grid.querySelectorAll('.tile')) {
+    tiles[el.dataset.cam] = { el, timer: null, at: null, url: null };
+    el.addEventListener('click', ev => {
+      const see = ev.target.closest('button.see');
+      if (see) { openDetail(see.dataset.snap); return; }   // 看判讀截圖上的危害框
+      setFocus(focused === el.dataset.cam ? null : el.dataset.cam);
+    });
+  }
+  liveBuilt = true;
+  liveOverlay();
+  setInterval(tickAges, 1000);
+}
+
+// 六格剛好塞滿視窗剩下的高度（頁首高度隨寬度換行而變，用量的不用估的）
+function fitLive() {
+  const g = document.getElementById('liveGrid');
+  if (!liveOn || document.fullscreenElement || innerWidth <= 900) { g.style.height = ''; return; }
+  g.style.height = Math.max(480, innerHeight - g.getBoundingClientRect().top - 16) + 'px';
+}
+addEventListener('resize', fitLive);
+
+async function setView(v) {
+  const live = v === 'live';
+  document.querySelectorAll('.tabs .tab').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  document.getElementById('viewLive').classList.toggle('hidden', !live);
+  document.getElementById('viewReview').classList.toggle('hidden', live);
+  document.getElementById('fullBtn').classList.toggle('hidden', !live);
+  const q = new URLSearchParams(location.search);
+  if (live) q.set('view', 'live'); else q.delete('view');
+  q.delete('snap');
+  history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : ''));
+  liveOn = live;
+  document.body.classList.toggle('live', live);
+  if (live) { await buildLive(); fitLive(); startAll(); }
+  else Object.values(tiles).forEach(t => clearTimeout(t.timer));
+}
+document.querySelectorAll('.tabs .tab').forEach(b => b.onclick = () => setView(b.dataset.view));
+document.getElementById('fullBtn').onclick = () => document.getElementById('liveGrid').requestFullscreen?.();
+document.addEventListener('visibilitychange', () => { if (!document.hidden && liveOn) startAll(); });
 
 // 清單與圖上的框互相對照：滑過（或點）其中一個，另一個跟著亮、其餘的框變淡
 function highlight(i) {
@@ -245,6 +461,7 @@ document.addEventListener('mouseover', ev => {
 });
 
 document.addEventListener('click', ev => {
+  if (ev.target.closest('a.rpt')) return;          // 開查核單，不要順便打開大圖
   const dot = ev.target.closest('.dot');
   if (dot) { selected[dot.dataset.cam] = Number(dot.dataset.id); load(); return; }
   const box = ev.target.closest('#mShot .hbox');
@@ -259,7 +476,11 @@ document.addEventListener('click', ev => {
   if (li) { openDetail(li.dataset.id); return; }
   if (ev.target.id === 'modal') closeModal();
 });
-document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape') return;
+  if (!document.getElementById('modal').classList.contains('hidden')) closeModal();
+  else if (focused) setFocus(null);
+});
 
 (async () => {
   renderBrand('system_name');
@@ -269,9 +490,12 @@ document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeModal
   // 使用者自己選了別天就不動
   let followToday = true;
   dayEl.addEventListener('change', () => { followToday = dayEl.value === today(); selected = {}; load(); });
+  const q = new URLSearchParams(location.search);
+  const snap = q.get('snap');
   await load();
-  // 從即時監看點進來：?snap=<截圖編號> 直接打開那張的標示與判讀
-  const snap = new URLSearchParams(location.search).get('snap');
+  // ?view=live＝即時畫面（舊網址 cctv-live.html 也轉到這裡）
+  await setView(q.get('view') === 'live' ? 'live' : 'review');
+  // ?snap=<截圖編號>：直接打開那張的標示與判讀（戰情室、缺失清單點進來）
   if (snap && /^\d+$/.test(snap)) openDetail(snap).catch(e => toast('找不到這張截圖：' + e.message));
   setInterval(() => {
     if (followToday && dayEl.value !== today()) { dayEl.value = today(); selected = {}; }

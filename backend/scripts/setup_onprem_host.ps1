@@ -262,11 +262,10 @@ Write-Host @"
 內網大螢幕——工地看板（五區塊）：
     http://$env:COMPUTERNAME`:$Port/static/dashboard.html
     http://$ip`:$Port/static/dashboard.html
-  戰情室彙總（KPI、缺失輪播、監視器）在同頁的「詳細戰情」連結，
-  或直接開 /static/dashboard-detail.html
+  缺失分析在首頁 /static/home.html，監視器在 /static/cctv-hazards.html
 
 工地電腦看的是雲端看板，網址不同（見 docs/地端戰情室.md）：
-    https://<你的站台>/static/dashboard-detail.html?k=<WALL_TOKEN>
+    https://<你的站台>/static/dashboard.html?k=<WALL_TOKEN>
 
 還要做的事：
  1. 登出再登入一次，SafetyOps-Server 才會啟動（它掛在登入觸發）

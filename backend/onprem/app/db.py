@@ -639,6 +639,25 @@ class CctvHazardFinding(Base):
     )
 
 
+class CctvHazardCheck(Base):
+    """監視器初判項目的現場查核結果。
+
+    初判不等於缺失：要有人確認屬實才開立正式缺失（findings，source='cctv'），
+    誤判或現場已排除就標記排除。一個初判項目只能處理一次。
+    這裡開立的缺失只在地端（沒有 cloud_id），雲端同步不會動到它。
+    """
+    __tablename__ = "cctv_hazard_checks"
+    id = Column(Integer, primary_key=True)
+    cctv_finding_id = Column(Integer, ForeignKey("cctv_hazard_findings.id"), nullable=False,
+                             unique=True)
+    status = Column(Unicode(16), nullable=False)    # confirmed＝屬實已開缺失 / dismissed＝排除
+    finding_id = Column(Integer, ForeignKey("findings.id"))  # 開立的缺失
+    note = Column(UnicodeText)                      # 排除原因或查核說明
+    checker_name = Column(Unicode(64))              # 共用帳號，以填寫的姓名為準
+    checked_by = Column(Integer, ForeignKey("users.id"))
+    checked_at = Column(DateTime, default=datetime.now)
+
+
 def _add_missing_columns():
     """替既有資料表補上模型有、資料庫還沒有的欄位。
 

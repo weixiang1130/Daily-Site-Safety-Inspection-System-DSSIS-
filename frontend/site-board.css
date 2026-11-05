@@ -196,7 +196,7 @@ html.board-scale{background:#050506}
 .cycle-strip .timeline{margin:0;min-width:0}
 .cycle-strip .tl-bar{height:1.875rem}
 .cycle-strip .tl-seg span{font-size:.75rem}
-/* 現場監視 */
+/* 監視器初判 */
 .cctv[hidden]{display:none}
 .hz-more{margin:.375rem 0 0;font-size:.75rem;color:var(--fg-muted)}
 /* 有監視格時危害、環境只剩 2 欄寬：環境卡收緊，第三列「依據」才放得下 */
@@ -206,10 +206,20 @@ html.board-scale{background:#050506}
 .has-cctv .hz-list.single .hz{padding:.625rem .875rem}
 .has-cctv .hz-list.single .hz-measures{gap:.25rem;margin-top:.375rem}
 .has-cctv .hz-list.single .hz-measures li{font-size:.9375rem;line-height:1.4}
-.cctv-stage{flex:1;min-height:0;position:relative;margin:.25rem 1rem 1rem;background:#000;display:grid;place-items:center;overflow:hidden}
+.cctv-stage{flex:1;min-height:0;position:relative;margin:.25rem 1rem .5rem;background:#000;display:grid;place-items:center;overflow:hidden}
 .cctv-stage img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}
 .cctv-msg{position:absolute;inset:auto 0 0 0;margin:0;padding:.375rem .75rem;font-size:.8125rem;color:#fff;background:rgba(0,0,0,.6)}
 .cctv-msg[hidden]{display:none}
+/* 監視器初判警示：輪播到「畫好框的判讀截圖」時，畫面上緣的說明條 */
+.cctv-alert{position:absolute;inset:0 0 auto 0;margin:0;padding:.375rem .75rem;font-size:.9375rem;font-weight:700;line-height:1.35;color:#fff;background:rgba(183,28,28,.88)}
+.cctv-alert.r2{background:rgba(230,81,0,.88)}
+.cctv-alert.r0,.cctv-alert.r1{background:rgba(0,0,0,.65);font-weight:600}
+/* 圖下方的說明：危害類別與看到的狀況，最多三行 */
+.cctv-cap{flex:none;margin:0;padding:0 1rem .875rem;font-size:.9375rem;line-height:1.4;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.cctv-cap:empty{display:none}
+.cctv-cap .sev{display:inline-block;padding:0 .4rem;border-radius:.25rem;color:#fff;font-size:.8125rem;margin-right:.35rem;vertical-align:1px}
+.cctv-cap .sev.s3{background:#c62828}.cctv-cap .sev.s2{background:#e65100}.cctv-cap .sev.s1{background:#2e7d32}
+.cctv-alert[hidden]{display:none}
 .timeline{margin-top:auto}
 .tl-bar{position:relative;height:3rem;border-radius:.5rem;background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 1px var(--line)}
 .tl-seg{position:absolute;top:0;bottom:0;background:var(--c);opacity:.55;border-right:2px solid var(--bg-elev);display:flex;align-items:center;justify-content:center;overflow:hidden;transition:opacity .3s var(--ease)}
@@ -323,6 +333,12 @@ html.board-scale{background:#050506}
 .stat.warn{box-shadow:inset 0 0 0 1px rgba(240,180,76,.28),inset 3px 0 0 var(--warn)}
 .stat.bad b,.stat.bad .state{color:var(--bad)}
 .stat.bad{box-shadow:inset 0 0 0 1px rgba(242,109,109,.32),inset 3px 0 0 var(--bad)}
+/* 多了「監視器待查核」第四格：同一欄高度要擠進四格，內距與數字收小，提示過長以刪節號收尾 */
+.stat-tiles.four{gap:.375rem}
+.stat-tiles.four .stat{padding:.375rem .625rem;min-height:0}
+.stat-tiles.four .stat>div{min-width:0}
+.stat-tiles.four .stat .state{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat-tiles.four .stat b{font-size:1.75rem}
 
 /* ---- 緊急連絡人：兩行一筆 ---- */
 .contact-list{display:flex;flex-direction:column}

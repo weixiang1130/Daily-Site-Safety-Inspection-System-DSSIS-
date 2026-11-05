@@ -37,11 +37,10 @@ REDIRECTS = "/  /static/index.html  302\n"
 # 不上雲端的頁面。
 #
 # 戰情室主體在公司內網執行（見 docs/地端戰情室.md）。雲端仍部署全部頁面：
-#   * dashboard-detail.html（原戰情室）帶 ?k=<看板權杖> 走「看板模式」，
-#     只讀地端推上來的靜態快照（Blob），不查資料庫、不接監視器
-#   * dashboard.html（工地看板）的資料端點只在地端，在雲端開啟時
-#     會自動轉往 dashboard-detail（見 site-board.js 開頭），不會留下
-#     一個每分鐘空打 404 的輪詢
+#   * dashboard.html（工地看板）在雲端走「看板模式」（branding.wallboard），
+#     帶 ?k=<看板權杖> 讀地端推上來的快照，不查資料庫、不接監視器
+#   （原戰情室 dashboard-detail.html 已於 2026-11-05 刪除：缺失分析搬到首頁、
+#     其餘併入工地看板）
 CLOUD_EXCLUDE = ()
 
 # HTML 參照的 CSS／JS 網址帶內容雜湊，這些檔案就能長期快取：內容沒變不用回伺服器

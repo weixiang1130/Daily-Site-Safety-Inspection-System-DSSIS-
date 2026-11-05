@@ -91,6 +91,7 @@ html.theme-news .cycle-strip{border-bottom:1px solid var(--ink);padding-bottom:.
 html.theme-news .cycle-strip .next-line{border-bottom:0;padding-bottom:0;font-size:1.0625rem}
 html.theme-news .cycle-strip .later li{border-bottom:0;padding-bottom:0}
 html.theme-news .cctv-stage{border:1px solid var(--ink)}
+html.theme-news .cctv-cap{font-family:var(--serif)}
 html.theme-news .now-meta{color:var(--paper);font-family:var(--body-serif)}
 html.theme-news .now-meta #nowSpan{font-family:var(--mono);color:var(--n400)}
 html.theme-news .now-progress{background:#333}
@@ -171,6 +172,7 @@ html.theme-news .wf-side{border-right:1px solid var(--ink);padding-right:1rem}
 html.theme-news .stat{border:1px solid var(--ink)}
 html.theme-news .stat .tile-label{font:700 1.0625rem var(--serif);text-transform:none;letter-spacing:0;color:var(--ink)}
 html.theme-news .stat b{font:900 2.75rem var(--serif);color:var(--ink)}
+html.theme-news .stat-tiles.four .stat b{font-size:2rem}
 html.theme-news .stat .state{font:.6875rem var(--mono);letter-spacing:.06em;color:var(--n500)}
 html.theme-news .stat.warn,html.theme-news .stat.bad{box-shadow:none}
 html.theme-news .stat.warn{border-left:6px solid var(--ink)}

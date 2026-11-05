@@ -260,3 +260,144 @@ def build_coordination_pdf(co, attendees, findings, signatures) -> str:
                                            _sig_table(signatures)])]
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
     return os.path.relpath(fpath, BASE_DIR).replace("\\", "/")
+
+
+# ==========================================================================
+# 監視器畫面危害查核單
+# ==========================================================================
+def _cctv_footer(canvas, doc):
+    # 與自主檢查表不同：這張單沒有電子簽名，是印出來到現場查核、手寫簽名
+    canvas.saveState()
+    canvas.setFont(FONT, 7.5)
+    canvas.setFillColor(colors.HexColor("#777777"))
+    canvas.drawString(15 * mm, 10 * mm,
+                      f"本查核單依監視器畫面初判於 {datetime.now():%Y-%m-%d %H:%M} 產出，"
+                      f"內容須經現場查核確認；簽名以紙本為準")
+    canvas.drawRightString(195 * mm, 10 * mm, f"第 {doc.page} 頁")
+    canvas.restoreState()
+
+
+SEVERITY_TEXT = {3: "高（可能立即造成重傷或死亡）", 2: "中（有明確缺失、有人暴露）",
+                 1: "低（環境缺失，暫時無人暴露）"}
+
+
+def build_cctv_check_pdf(ctx: dict) -> bytes:
+    """產出單一危害項目的查核單，回傳 PDF 位元組（不落地存檔）。
+
+    ctx 由 cctv_hazards.report_context() 組好。這是「查核單」不是缺失單：
+    畫面初判要有人到現場確認，屬實才由查核人員依一般流程開立缺失，
+    所以處置、責任廠商、簽名都留白給現場手寫（第一階段：列印→簽名→掃描）。
+    """
+    from html import escape as e
+    from io import BytesIO
+
+    f = ctx["finding"]
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        leftMargin=15 * mm, rightMargin=15 * mm, topMargin=14 * mm, bottomMargin=18 * mm,
+        title=f"監視器畫面危害查核單 CV-{ctx['finding_id']:06d}",
+    )
+    grid = [("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#999999")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]
+    shade = colors.HexColor("#f2f2f2")
+
+    story = [
+        Paragraph("監視器畫面危害查核單", title_style),
+        Paragraph(f"單號 CV-{ctx['finding_id']:06d}", sub_style),
+        Spacer(1, 5),
+    ]
+
+    cam = f"{ctx['label']}（{ctx['camera']}）" if ctx.get("label") else ctx["camera"]
+    people = "－" if ctx.get("people_count") is None else f"約 {ctx['people_count']} 人"
+    meta = [
+        [Paragraph("<b>工程名稱</b>", cell), Paragraph(e(ctx["site_name"]), cell),
+         Paragraph("<b>畫面位置</b>", cell), Paragraph(e(cam), cell)],
+        [Paragraph("<b>拍攝時間</b>", cell), Paragraph(f"{ctx['taken_at']:%Y-%m-%d %H:%M:%S}", cell),
+         Paragraph("<b>初判時間</b>", cell),
+         Paragraph(f"{ctx['reviewed_at']:%Y-%m-%d %H:%M}" if ctx.get("reviewed_at") else "－", cell)],
+        [Paragraph("<b>畫面人數</b>", cell), Paragraph(people, cell),
+         Paragraph("<b>推定工項</b>", cell), Paragraph(e(ctx.get("work_items") or "－"), cell)],
+    ]
+    mt = Table(meta, colWidths=[22 * mm, 68 * mm, 22 * mm, 68 * mm])
+    mt.setStyle(TableStyle(grid + [("BACKGROUND", (0, 0), (0, -1), shade),
+                                   ("BACKGROUND", (2, 0), (2, -1), shade)]))
+    story += [mt, Spacer(1, 6)]
+
+    if ctx.get("image"):
+        img = Image(BytesIO(ctx["image"]), width=180 * mm, height=101 * mm, kind="proportional")
+        cap = Paragraph(f"畫面中標號 {ctx['no']} 的框為本查核項目"
+                        + ("；灰色框為同畫面其他初判項目" if ctx.get("others") else ""), sub_style)
+        story += [img, cap, Spacer(1, 6)]
+    else:
+        story += [Paragraph("（截圖檔已依保留天數刪除，僅留文字紀錄）", body), Spacer(1, 6)]
+
+    sev = f.get("severity") or 1
+    hz = [
+        [Paragraph("<b>危害類別</b>", cell), Paragraph(f"{e(f['category'])}（標號 {ctx['no']}）", cell),
+         Paragraph("<b>嚴重度</b>", cell), Paragraph(SEVERITY_TEXT.get(sev, str(sev)), cell)],
+        [Paragraph("<b>位置</b>", cell), Paragraph(e(f.get("location") or "－"), cell), "", ""],
+        [Paragraph("<b>狀況描述</b>", cell), Paragraph(e(f["description"]), cell), "", ""],
+        [Paragraph("<b>改善建議</b>", cell), Paragraph(e(f.get("suggestion") or "－"), cell), "", ""],
+        [Paragraph("<b>法規依據</b>", cell), Paragraph(e(f.get("basis") or "－"), cell), "", ""],
+    ]
+    ht = Table(hz, colWidths=[22 * mm, 68 * mm, 22 * mm, 68 * mm])
+    ht.setStyle(TableStyle(grid + [
+        ("BACKGROUND", (0, 0), (0, -1), shade), ("BACKGROUND", (2, 0), (2, 0), shade),
+        ("SPAN", (1, 1), (3, 1)), ("SPAN", (1, 2), (3, 2)),
+        ("SPAN", (1, 3), (3, 3)), ("SPAN", (1, 4), (3, 4)),
+        ("BACKGROUND", (3, 0), (3, 0), colors.HexColor(
+            {3: "#fdecec", 2: "#fff4e0"}.get(sev, "#eef7ee"))),
+    ]))
+    story += [KeepTogether([Paragraph("<b>一、初判內容</b>", h2), ht])]
+
+    if ctx.get("scene"):
+        story.append(Paragraph(f"畫面描述：{e(ctx['scene'])}", body))
+    if ctx.get("others"):
+        story.append(Paragraph("同畫面其他初判項目：" + "；".join(
+            f"{o['no']}. {e(o['category'])}（{o['severity_label']}）{e(o['description'])}"
+            for o in ctx["others"]), body))
+
+    # 二、現場查核（手寫）
+    box = "□"
+    line = "＿＿＿＿＿＿＿＿＿＿"
+    check = [
+        [Paragraph("<b>查核時間</b>", cell),
+         Paragraph("＿＿＿年＿＿月＿＿日　＿＿時＿＿分", cell),
+         Paragraph("<b>查核地點</b>", cell), Paragraph("", cell)],
+        [Paragraph("<b>查核結果</b>", cell),
+         Paragraph(f"{box} 屬實　　{box} 部分屬實　　{box} 現場已排除／不成立"
+                   f"（說明：{line}{line}）", cell), "", ""],
+        [Paragraph("<b>責任廠商</b>", cell), Paragraph("", cell),
+         Paragraph("<b>責任人</b>", cell), Paragraph("", cell)],
+        [Paragraph("<b>處置方式</b><br/>（可複選）", cell),
+         Paragraph(f"{box} 立即改善　　{box} 限期改善（＿＿月＿＿日前）　　"
+                   f"{box} 代工　　{box} 扣款", cell), "", ""],
+        [Paragraph("<b>是否開立缺失</b>", cell),
+         Paragraph(f"{box} 否　　{box} 是（缺失單號：{line}）", cell), "", ""],
+        [Paragraph("<b>改善情形</b>", cell), Paragraph("", cell), "", ""],
+        [Paragraph("<b>改善後照片</b>", cell),
+         Paragraph("（黏貼或另附；照片上傳不等於改善完成，須經安衛人員覆驗）", sub_style), "", ""],
+    ]
+    ct = Table(check, colWidths=[22 * mm, 68 * mm, 22 * mm, 68 * mm],
+               rowHeights=[10 * mm, 12 * mm, 10 * mm, 10 * mm, 9 * mm, 20 * mm, 38 * mm])
+    ct.setStyle(TableStyle(grid + [
+        ("BACKGROUND", (0, 0), (0, -1), shade), ("BACKGROUND", (2, 0), (2, 0), shade),
+        ("BACKGROUND", (2, 2), (2, 2), shade),
+        ("SPAN", (1, 1), (3, 1)), ("SPAN", (1, 3), (3, 3)), ("SPAN", (1, 4), (3, 4)),
+        ("SPAN", (1, 5), (3, 5)), ("SPAN", (1, 6), (3, 6)),
+        ("VALIGN", (1, 5), (3, 6), "TOP"),
+    ]))
+    story += [KeepTogether([Paragraph("<b>二、現場查核（由查核人員填寫）</b>", h2), ct])]
+
+    # 三、簽名（集中在最後，列印後手寫）
+    roles = ["查核人員", "責任廠商", "安衛人員覆驗", "工地主任"]
+    sig = Table([[Paragraph(r, head) for r in roles],
+                 [""] * len(roles),
+                 [Paragraph("日期：　　／　　", cell_c)] * len(roles)],
+                colWidths=[45 * mm] * len(roles), rowHeights=[7 * mm, 18 * mm, 7 * mm])
+    sig.setStyle(TableStyle(grid + [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee"))]))
+    story += [KeepTogether([Paragraph("<b>三、簽名</b>", h2), sig])]
+
+    doc.build(story, onFirstPage=_cctv_footer, onLaterPages=_cctv_footer)
+    return buf.getvalue()

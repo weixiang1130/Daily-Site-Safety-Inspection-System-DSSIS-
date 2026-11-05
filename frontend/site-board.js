@@ -72,6 +72,7 @@ let lastTickerSig = null;     // 跑馬燈內容指紋：沒變就不重建（�
 let cycleSig = null;          // 作業循環時程指紋：沒變就不重畫時間軸
 let wfPer = 6;                // 出工每頁列數；畫完被裁切會自動縮（renderWorkforce）
 let lastWfSig = '';           // 上次出工資料的指紋；資料變了才把列數放回上限
+let CCTV_ALERTS = null;       // 監視器初判（地端 /api/cctv-hazards/alerts：待查核＋各畫面最新判讀）；沒有這支端點時為 null
 let BUILDING_ORDER = [];      // 出工一覽表分棟顯示的棟別順序（依 branding）
 let pollTimer = null;
 // 雲端模式：站台是唯讀看板（branding.wallboard=true）時，board-data 合併
@@ -150,55 +151,80 @@ let WALL = false, WALL_KEY = '', POLL = POLL_MS;
   });
 
   initSites(brand);
-  initCctv();
+  initCctv(brand);
 })();
 
 // ---------------------------------------------------------------------------
-// 現場監視輪播：地端直連監視器主機（/api/cctv/*）。雲端沒有這組端點、或未設定
-// 監視器時整格隱藏，危害與環境各撐 3 欄。一次只顯示一個頻道，每 CCTV_MS 換下一個；
-// 新畫面先在背景載好再換上，取像要好幾秒，不能讓那一格空白。
+// 監視器初判（地端 /api/cctv-hazards/alerts）。
+// 看板是常駐的、監視器是輔助：這一格不播即時畫面，直接放「疑似有缺失、待現場
+// 查核」的判讀截圖（框與編號由伺服器畫在圖上），逐項輪播；沒有待查核時輪播各畫面
+// 最新一張判讀，牆上仍看得到最近一次判讀的狀況。即時畫面在監視器頁。
+// 雲端沒有這支端點、未設定隨機截圖時整格隱藏，危害與環境各撐 3 欄。
 // ---------------------------------------------------------------------------
-const CCTV_MS = 20000;
-async function initCctv() {
+const CCTV_MS = 15000;
+let cctvIdx = 0, cctvKey = '';
+function initCctv(brand) {
   const panel = document.getElementById('cctvPanel');
   if (!panel) return;
-  let chs = [];
-  try {
-    const r = await fetch('/api/cctv/channels', { credentials: 'same-origin' });
-    const d = r.ok ? await r.json() : null;
-    chs = d && d.enabled ? (d.channels || []) : [];
-  } catch (e) { chs = []; }
-  document.body.classList.toggle('no-cctv', !chs.length);
-  document.body.classList.toggle('has-cctv', !!chs.length);   // 危害、環境變窄，字級收小
-  panel.hidden = !chs.length;
-  if (!chs.length) return;
+  const on = !WALL && !!brand.cctv_hazards;
+  document.body.classList.toggle('no-cctv', !on);
+  document.body.classList.toggle('has-cctv', on);   // 危害、環境變窄，字級收小
+  panel.hidden = !on;
+  if (!on) return;
   hzLayout = null;                                  // 危害卡變窄，重新分頁
   if (DATA) renderHazards();
-  const img = document.getElementById('cctvImg');
-  const msg = document.getElementById('cctvMsg');
+  renderCctv();
+  setInterval(() => { cctvIdx++; renderCctv(); }, CCTV_MS);
+}
+
+/** onlyIfChanged＝輪詢後呼叫：清單沒變就不動（否則每分鐘都會把圖重載一次） */
+function renderCctv(onlyIfChanged) {
+  const img = document.getElementById('cctvImg'), msg = document.getElementById('cctvMsg');
+  const bar = document.getElementById('cctvAlert'), cap = document.getElementById('cctvCap');
   const meta = document.getElementById('cctvMeta');
-  let i = 0;
-  const show = () => {
-    const ch = chs[i % chs.length];
-    i++;
-    const next = new Image();
-    next.onload = () => {
-      img.src = next.src;
-      msg.hidden = true;
-      meta.textContent = `頻道 ${ch}` + (chs.length > 1 ? `・${(i - 1) % chs.length + 1}／${chs.length}` : '')
-        + `・${new Date().toTimeString().slice(0, 5)}`;
-      if (!reduceMotion() && img.animate) {
-        img.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 400, easing: EASE_OUT });
-      }
-    };
-    next.onerror = () => {
-      msg.textContent = `頻道 ${ch} 暫時無法取得畫面`;
-      msg.hidden = false;
-    };
-    next.src = `/api/cctv/snapshot?channel=${ch}&t=${Date.now()}`;
+  if (!img || document.getElementById('cctvPanel').hidden) return;
+  if (!CCTV_ALERTS) { msg.textContent = '判讀資料載入中…'; msg.hidden = false; return; }
+  const pending = CCTV_ALERTS.items || [];
+  const list = pending.length ? pending : (CCTV_ALERTS.cameras || []);
+  const key = (pending.length ? 'p' : 'c') + list.map(x => x.id || x.snapshot_id).join(',');
+  if (onlyIfChanged && key === cctvKey) return;
+  if (key !== cctvKey) { cctvKey = key; cctvIdx = 0; }   // 清單變了（處理掉一項、新判讀進來）從頭輪
+  if (!list.length) {
+    bar.hidden = true; cap.textContent = ''; img.removeAttribute('src');
+    msg.textContent = '今日尚無監視器截圖'; msg.hidden = false; meta.textContent = '';
+    return;
+  }
+  const i = cctvIdx % list.length;
+  const x = list[i];
+  const pos = list.length > 1 ? `・${i + 1}／${list.length}` : '';
+  const next = new Image();
+  next.onload = () => {
+    img.src = next.src;
+    msg.hidden = true;
+    if (pending.length) {
+      bar.className = 'cctv-alert r' + x.severity;
+      bar.textContent = `待查核${pos}・${x.taken_at} ${x.label || x.camera}`;
+      cap.innerHTML = `<b class="sev s${x.severity}">${x.severity >= 3 ? '高' : '中'}</b><b>${esc(x.category)}</b>`
+        + (x.location ? `〔${esc(x.location)}〕` : '') + esc(x.description);
+      meta.textContent = `待查核 ${pending.length} 項・請到現場確認`;
+    } else {
+      const r = x.risk_level ?? 0;
+      bar.className = 'cctv-alert r' + r;
+      bar.textContent = `最新判讀${pos}・${x.taken_at} ${x.label || x.camera}`;
+      const fs = x.findings || [];
+      cap.innerHTML = x.usable === false ? '畫面無法判讀'
+        : fs.length ? fs.slice(0, 2).map(f =>
+            `<b class="sev s${f.severity}">${esc(f.severity_label)}</b>${esc(f.category)}：${esc(f.description)}`).join('　')
+        : '未見明顯危害';
+      meta.textContent = '今日無待查核';
+    }
+    bar.hidden = false;
+    if (!reduceMotion() && img.animate) {
+      img.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 400, easing: EASE_OUT });
+    }
   };
-  show();
-  setInterval(show, CCTV_MS);
+  next.onerror = () => { msg.textContent = '截圖檔已不存在'; msg.hidden = false; };
+  next.src = `/api/cctv-hazards/annotated/${x.snapshot_id}?${pending.length ? 'f=' + x.id + '&' : ''}t=${encodeURIComponent(x.taken_at)}`;
 }
 
 /**
@@ -453,6 +479,8 @@ async function load() {
   setStatus(d.generated_at ? '' : '尚未收到外部資料（氣象／出工）', !d.generated_at);
   document.getElementById('clockText').title = d.generated_at
     ? `資料更新於 ${d.generated_at.replace('T', ' ')}` + (WALL ? '（上午每 30 分、下午每小時更新）' : '') : '';
+  await loadCctvAlerts();
+  renderCctv(true);
   renderTicker();
   renderContacts();
   renderRecords();
@@ -460,6 +488,18 @@ async function load() {
   renderWorkforce();
   renderGate();
   renderHazards();
+}
+
+/**
+ * 監視器初判警示：每個畫面最新一張判讀上、嚴重度「中」以上的危害。
+ * 只有地端有這支端點；雲端看板、工地檢視器打到 404 就當作沒有警示，不顯示任何錯誤。
+ */
+async function loadCctvAlerts() {
+  if (WALL || !SITE_ID) { CCTV_ALERTS = null; return; }
+  try {
+    const r = await fetch(`/api/cctv-hazards/alerts?site_id=${SITE_ID}&sev=2`, { credentials: 'same-origin' });
+    CCTV_ALERTS = r.ok ? await r.json() : null;
+  } catch (e) { CCTV_ALERTS = null; }
 }
 
 /** 門禁在場人數（地端：人臉辨識／門禁資料庫，一小時內最新一筆）。沒有讀數就整格隱藏 */
@@ -508,6 +548,13 @@ function noticeItems() {
       title: `噪音${st.noise.name || ''}・${fmt(st.metrics.noise, 0)} dB`,
       body: st.noise.principle || '請採取聽力保護措施' });
   }
+  // 監視器初判「高」：跟熱危害第三級一樣在佈告再說一次；「中」只在現場監視輪播
+  for (const a of (CCTV_ALERTS && CCTV_ALERTS.items) || []) {
+    if (a.severity < 3) continue;
+    list.push({ tag: '監視器', cls: 'bad',
+      title: `${a.taken_at} ${a.label || a.camera}・${a.category}`,
+      body: `初判：${a.description}` });
+  }
   for (const n of DATA.board.config.announcements || []) {
     if (!noticeActive(n, todayIso)) continue;
     list.push({ tag: '公告', cls: 'note', title: n.title, body: n.body || '' });
@@ -549,13 +596,25 @@ function renderFindings() {
   const el = document.getElementById('stats');
   const s = DATA.stats;
   if (!s) { el.innerHTML = '<p class="empty">缺失統計暫無資料</p>'; return; }
-  if (!el.querySelector('.stat')) {
-    el.innerHTML = FINDING_TILES.map(([key, label]) => `<div class="tile stat" data-k="${key}">
+  // 監視器初判待查核（只有地端有）：還不是缺失，是「可能有缺失、要人去現場確認」，
+  // 所以另起一格、不併進缺失數字。提示寫出最急的一項，長官一眼知道是什麼
+  const tiles = [...FINDING_TILES];
+  const vals = { ...s };
+  if (CCTV_ALERTS) {
+    const items = CCTV_ALERTS.items || [];
+    const top = items[0];
+    tiles.push(['cctv_pending', '監視器待查核', top && top.severity >= 3 ? 'bad' : 'warn',
+      top ? `${top.label || top.camera}・${top.category}${items.length > 1 ? ` 等 ${items.length} 項` : ''}` : '']);
+    vals.cctv_pending = items.length;
+  }
+  el.classList.toggle('four', tiles.length > 3);
+  if (el.querySelectorAll('.stat').length !== tiles.length) {
+    el.innerHTML = tiles.map(([key, label]) => `<div class="tile stat" data-k="${key}">
       <div><span class="tile-label">${label}</span><span class="state"></span></div><b></b></div>`).join('');
   }
-  for (const [key, , tone, hint] of FINDING_TILES) {
+  for (const [key, , tone, hint] of tiles) {
     const tile = el.querySelector(`[data-k="${key}"]`);
-    const v = Number(s[key]) || 0;
+    const v = Number(vals[key]) || 0;
     tile.className = 'tile stat' + (v > 0 ? ' ' + tone : '');
     tile.querySelector('.state').textContent = v > 0 ? hint : '無';
     rollText(tile.querySelector('b'), v);

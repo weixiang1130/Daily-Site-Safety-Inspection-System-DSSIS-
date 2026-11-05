@@ -38,7 +38,7 @@ from .db import (
     Signature, Site, User,
     Vendor, WorkLog, db_info, init_db,
 )
-from .pdf import build_coordination_pdf, build_inspection_pdf
+from .pdf import build_cctv_check_pdf, build_coordination_pdf, build_inspection_pdf
 from .site_board import board_payload, validate_config
 
 NOT_SUBMITTED = ("draft", "signing", "void")
@@ -744,6 +744,10 @@ def list_findings(site_id: int = None, status: str = None, overdue: bool = False
         "due_date": f.due_date.isoformat() if f.due_date else None,
         "status": f.status, "overdue": f.is_overdue,
         "photo_before": f.photo_before, "photo_after": f.photo_after,
+        # 處置可複選、覆驗退回紀錄：前端已會顯示，地端先前沒回傳
+        "dispositions": [d for d in (f.dispositions or "").split(",") if d],
+        "penalty": float(f.penalty) if f.penalty is not None else None,
+        "review_note": f.review_note,
     } for f in rows]
 
 
@@ -892,7 +896,7 @@ def cctv_snapshot(request: Request, channel: int = 0):
 
 
 # ---------------------------------------------------------------------------
-# 監視器危害主畫面：隨機截圖＋AI 初判（見 docs/監視器危害辨識.md）
+# 監視器危害主畫面：隨機截圖＋初判（見 docs/監視器危害辨識.md）
 #
 # 截圖含現場人員影像，權限比照即時監視器畫面（牆面公開模式或登入）。
 # ---------------------------------------------------------------------------
@@ -961,6 +965,79 @@ def cctv_hazards_image(snapshot_id: int, request: Request, db: Session = Depends
                         headers={"Cache-Control": "private, max-age=86400"})
 
 
+@app.get("/api/cctv-hazards/alerts")
+def cctv_hazards_alerts(request: Request, site_id: Optional[int] = None, sev: int = 2,
+                        db: Session = Depends(get_db)):
+    """戰情室警示：各畫面最新一張判讀上、嚴重度 >= sev 的危害。
+
+    只有地端有這支；雲端看板打到 404 就當作沒有警示。
+    """
+    _cctv_gate(request)
+    return cctv_hazards.alerts(db, site_id=site_id, min_severity=max(1, min(3, sev)))
+
+
+@app.get("/api/cctv-hazards/annotated/{snapshot_id}")
+def cctv_hazards_annotated(snapshot_id: int, request: Request, f: Optional[int] = None,
+                           sev: int = 1, db: Session = Depends(get_db)):
+    """畫好危害框與編號的截圖（戰情室輪播用；f＝只強調某一項）。"""
+    _cctv_gate(request)
+    data = cctv_hazards.annotated_snapshot(db, snapshot_id, highlight_id=f,
+                                           min_severity=max(1, min(3, sev)))
+    if data is None:
+        raise HTTPException(status_code=404, detail="截圖檔已不存在")
+    # 重判後框會變，不能長期快取
+    return Response(content=data, media_type="image/jpeg",
+                    headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/cctv-hazards/finding/{finding_id}/report.pdf")
+def cctv_hazards_report(finding_id: int, request: Request, db: Session = Depends(get_db)):
+    """單一危害項目的查核單 PDF。即時產生、不存檔：資料都在資料庫，
+    隨時可重產；查核後的紙本簽名掃描才是要留存的紀錄。"""
+    _cctv_gate(request)
+    ctx = cctv_hazards.report_context(db, finding_id)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail="查無此項目，或該截圖已重新判讀")
+    return Response(content=build_cctv_check_pdf(ctx), media_type="application/pdf",
+                    headers={"Content-Disposition":
+                             f'inline; filename="CV-{finding_id:06d}.pdf"',
+                             "Cache-Control": "no-store"})
+
+
+@app.get("/api/cctv-hazards/checks")
+def cctv_hazards_checks(site_id: Optional[int] = None, db: Session = Depends(get_db),
+                        user=Depends(need_login)):
+    """缺失清單頁的「監視器初判・待查核」：待查核（與戰情室警示同一份）＋今日已處理。"""
+    a = cctv_hazards.alerts(db, site_id=site_id, min_severity=2)
+    return {"site_code": a["site_code"], "pending": a["items"],
+            "handled": cctv_hazards.handled_today(db)}
+
+
+@app.post("/api/cctv-hazards/finding/{finding_id}/confirm")
+def cctv_hazards_confirm(finding_id: int, payload: dict = Body(...),
+                         db: Session = Depends(get_db), user=Depends(need_login)):
+    """現場確認屬實：開立正式缺失（地端，source=cctv）。"""
+    try:
+        fd = cctv_hazards.confirm(db, finding_id, payload, user)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "finding_id": fd.id, "no": f"F{fd.id:06d}"}
+
+
+@app.post("/api/cctv-hazards/finding/{finding_id}/dismiss")
+def cctv_hazards_dismiss(finding_id: int, payload: dict = Body(...),
+                         db: Session = Depends(get_db), user=Depends(need_login)):
+    """誤判或現場已排除：記錄原因，不開缺失。"""
+    try:
+        cctv_hazards.dismiss(db, finding_id, payload, user)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True}
+
 # 雲端同步用的佔位帳號。它只是為了滿足 inspector_id 的外鍵限制而存在，
 # 不是真的有這個人，因此絕不可出現在牆上——顯示成「雲端同步 填了這張表」
 # 會讓看板的人以為那是檢查人員的姓名。
@@ -1006,6 +1083,44 @@ def finding_stats(db: Session) -> dict:
                     ~Finding.status.in_(("verified", "closed")),
                     Finding.due_date < today).scalar() or 0,
     }
+
+
+def finding_breakdown(findings, today: date) -> dict:
+    """災害類別分布、廠商缺失排行、近 14 日趨勢。
+
+    戰情室彙總（/api/dashboard，看板推送也用）與首頁「缺失分析」共用同一份算法，
+    同一張圖在兩個地方才不會是兩種數字。
+    """
+    by_hazard, by_vendor = {}, {}
+    for f in findings:
+        by_hazard[f.hazard_label or "其他"] = by_hazard.get(f.hazard_label or "其他", 0) + 1
+        if f.vendor:
+            by_vendor[f.vendor.name] = by_vendor.get(f.vendor.name, 0) + 1
+    trend = {(today - timedelta(days=i)).isoformat(): 0 for i in range(13, -1, -1)}
+    for f in findings:
+        k = f.found_at.date().isoformat()
+        if k in trend:
+            trend[k] += 1
+    return {
+        "by_hazard": sorted([{"label": k, "count": v} for k, v in by_hazard.items()],
+                            key=lambda x: -x["count"]),
+        "by_vendor": sorted([{"label": k, "count": v} for k, v in by_vendor.items()],
+                            key=lambda x: -x["count"])[:10],
+        "trend": [{"date": k, "count": v} for k, v in trend.items()],
+    }
+
+
+@app.get("/api/findings/analytics")
+def findings_analytics(days: int = 30, site_id: int = None, db: Session = Depends(get_db),
+                       user=Depends(need_login)):
+    """首頁「缺失分析」三張圖（原舊戰情室的分析區）。只有地端有。"""
+    days = max(1, min(days, 365))
+    q = db.query(Finding).filter(Finding.found_at >= datetime.now() - timedelta(days=days))
+    if site_id:
+        q = q.filter(Finding.site_id == site_id)
+    out = finding_breakdown(q.all(), date.today())
+    out["days"] = days
+    return out
 
 
 @app.get("/api/findings/summary")
@@ -1117,22 +1232,7 @@ def dashboard(request: Request, site_id: int = None, days: int = 30,
     open_items = [f for f in findings if f.status in ("open", "fixed")]
     overdue = [f for f in findings if f.is_overdue]
 
-    by_hazard = {}
-    for f in findings:
-        by_hazard[f.hazard_label or "其他"] = by_hazard.get(f.hazard_label or "其他", 0) + 1
-
-    by_vendor = {}
-    for f in findings:
-        if f.vendor:
-            by_vendor[f.vendor.name] = by_vendor.get(f.vendor.name, 0) + 1
-
-    trend = {}
-    for i in range(13, -1, -1):
-        trend[(today - timedelta(days=i)).isoformat()] = 0
-    for f in findings:
-        k = f.found_at.date().isoformat()
-        if k in trend:
-            trend[k] += 1
+    breakdown = finding_breakdown(findings, today)
 
     # 只計已送出的。草稿與簽核中是還沒完成的表，把它算進「今日檢查」會虛增數字，
     # 而這個數字是長官在牆上直接看的。
@@ -1351,11 +1451,7 @@ def dashboard(request: Request, site_id: int = None, days: int = 30,
             "median_fix_hours": round(median_fix, 1) if median_fix is not None else None,
             "inspections_today": len(todays_insp),
         },
-        "by_hazard": sorted([{"label": k, "count": v} for k, v in by_hazard.items()],
-                            key=lambda x: -x["count"]),
-        "by_vendor": sorted([{"label": k, "count": v} for k, v in by_vendor.items()],
-                            key=lambda x: -x["count"])[:10],
-        "trend": [{"date": k, "count": v} for k, v in trend.items()],
+        **breakdown,
         "sites": site_rows,
         "overdue_list": sorted([{
             "no": f"F{f.id:06d}", "site": f.site.name, "building": f.building,

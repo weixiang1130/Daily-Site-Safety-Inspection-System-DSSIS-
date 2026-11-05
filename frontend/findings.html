@@ -6,6 +6,23 @@
 <title>缺失清單</title>
 <link rel="stylesheet" href="/static/brand.css">
 <link rel="stylesheet" href="/static/style.css">
+<style>
+  /* 監視器初判・待查核 */
+  .cc-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(420px,1fr)); gap:var(--sp-4); }
+  .cc-item { display:grid; grid-template-columns:200px minmax(0,1fr); gap:var(--sp-3); align-items:start;
+             border:1px solid var(--border); border-radius:var(--radius); padding:var(--sp-3); }
+  .cc-item img { width:100%; display:block; border-radius:4px; cursor:zoom-in; background:#000; }
+  .cc-item .meta { color:var(--text-muted); font-size:var(--fs-xs); }
+  .cc-item p { margin:4px 0; font-size:var(--fs-sm); }
+  .cc-sev { display:inline-block; padding:0 8px; border-radius:10px; color:#fff; font-size:var(--fs-xs); margin-right:4px; }
+  .cc-sev.s3 { background:#e53935; } .cc-sev.s2 { background:#ef6c00; } .cc-sev.s1 { background:#43a047; }
+  .cc-btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .cc-btns button, .cc-btns a button { padding:4px 10px; font-size:var(--fs-sm); }
+  .cc-done { margin:var(--sp-3) 0 0; padding-left:1.2em; font-size:var(--fs-sm); }
+  .cc-done li { margin-bottom:4px; }
+  .tag.cctv { background:var(--accent-subtle, #e8eef7); color:var(--text-primary); }
+  @media (max-width:600px) { .cc-grid { grid-template-columns:1fr; } .cc-item { grid-template-columns:1fr; } }
+</style>
 </head>
 <body>
 <div class="topbar">
@@ -49,10 +66,63 @@
     <p class="muted hidden" id="reportNote" style="margin-bottom:0">依上面的條件匯出。簽核 PDF 完成後內容固定，之後補的改善照片在這份看。</p>
   </div>
 
+  <!-- 監視器初判：只有地端有（雲端沒有這支端點就整區不顯示）。
+       初判不等於缺失：現場確認屬實才開立缺失，誤判或已排除就標記排除 -->
+  <div class="card hidden" id="ccCard">
+    <h2 style="margin-top:0">監視器初判・待查核 <span class="muted" id="ccCount" style="font-size:var(--fs-sm)"></span></h2>
+    <p class="muted" style="margin-top:0">每個監視畫面最新一張截圖上、嚴重度「中」以上的初判項目。請到現場確認：
+      屬實就開立缺失（自動帶入截圖、位置與災害類別），誤判或已排除就標記排除。</p>
+    <div class="cc-grid" id="ccList"></div>
+    <details id="ccDoneWrap" class="hidden" style="margin-top:var(--sp-3)">
+      <summary>今日已處理 <span id="ccDoneCount"></span></summary>
+      <ol class="cc-done" id="ccDone"></ol>
+    </details>
+  </div>
+
   <div class="card">
     <div id="list">載入中…</div>
   </div>
 </div>
+
+<!-- 監視器初判確認屬實：開立缺失 -->
+<dialog class="fx-dialog" id="ccDlg" data-nodraft>
+  <h2>確認屬實，開立缺失</h2>
+  <p class="muted" id="ccWhat"></p>
+  <div class="row">
+    <div><label>查核人員姓名</label><input type="text" id="ccChecker" maxlength="64"></div>
+    <div><label>嚴重度</label>
+      <select id="ccSev">
+        <option value="minor">輕微</option><option value="major">一般</option>
+        <option value="critical">嚴重</option><option value="stop_work">停工</option>
+      </select></div>
+  </div>
+  <div class="row">
+    <div><label>責任廠商</label><select id="ccVendor"><option value="">（未定）</option></select></div>
+    <div><label>責任人</label><input type="text" id="ccPerson" maxlength="64"></div>
+  </div>
+  <label>缺失內容</label>
+  <input type="text" id="ccDesc">
+  <div id="ccDisp"></div>
+  <div class="row" style="margin-top:16px">
+    <button class="ghost" type="button" id="ccCancel">取消</button>
+    <button type="button" id="ccSend">開立缺失</button>
+  </div>
+</dialog>
+
+<!-- 監視器初判排除：誤判或現場已排除 -->
+<dialog class="fx-dialog" id="cxDlg" data-nodraft>
+  <h2>排除這一項</h2>
+  <p class="muted" id="cxWhat"></p>
+  <label>查核人員姓名</label>
+  <input type="text" id="cxChecker" maxlength="64">
+  <label>原因</label>
+  <div class="disp" id="cxQuick"></div>
+  <input type="text" id="cxReason" maxlength="200" placeholder="例：畫面誤判，實際有使用導引繩">
+  <div class="row" style="margin-top:16px">
+    <button class="ghost" type="button" id="cxCancel">取消</button>
+    <button class="danger" type="button" id="cxSend">排除</button>
+  </div>
+</dialog>
 
 <!-- 改善回報：照片上傳不等於改善通過，送出後是「待複驗」 -->
 <dialog class="fx-dialog" id="fixDlg" data-nodraft>
@@ -98,8 +168,9 @@ let me = null;
   const sites = await API.get('/api/sites');
   document.getElementById('site').innerHTML = siteOptions(sites, null, '全部工地');
   ['site', 'status', 'days', 'overdue'].forEach(id =>
-    document.getElementById(id).onchange = load);
+    document.getElementById(id).onchange = () => { load(); loadCctv(); });
   load();
+  loadCctv();
 })();
 
 async function load() {
@@ -144,7 +215,7 @@ async function load() {
       <td>${esc(f.found_at.replace('T', ' '))}</td>
       <td title="${esc(f.site)}">${esc(f.building || f.site)}</td>
       <td>${esc(f.hazard_label || '')}</td>
-      <td>${esc(f.description)}
+      <td>${f.source === 'cctv' ? '<span class="tag cctv">監視器</span> ' : ''}${esc(f.description)}
         ${f.fix_note && f.status !== 'open' ? `<div class="muted">改善：${esc(f.fix_note)}</div>` : ''}
         ${f.review_note ? `<div class="review-note">${esc(f.review_note)}</div>` : ''}</td>
       <td>${esc(f.vendor || '')}${f.responsible_person ? '／' + esc(f.responsible_person) : ''}</td>
@@ -221,6 +292,115 @@ document.getElementById('rejSend').onclick = async () => {
     document.getElementById('rejDlg').close();
     toast('已退回改善中');
     load();
+  } catch (e) { toast('送出失敗：' + e.message); }
+};
+
+// ---------------------------------------------------------------------------
+// 監視器初判・待查核
+// ---------------------------------------------------------------------------
+const SEV_TEXT = { 3: '高', 2: '中', 1: '低' };
+const SEV_FINDING = { 3: 'critical', 2: 'major', 1: 'minor' };
+let CC = new Map(), ccId = null, VENDORS = null;
+const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem('pref:' + k) || ''; localStorage.setItem('pref:' + k, v); } catch (e) { return ''; } };
+
+async function loadCctv() {
+  let d;
+  try {
+    const site = document.getElementById('site').value;
+    d = await API.get('/api/cctv-hazards/checks' + (site ? '?site_id=' + site : ''));
+  } catch (e) { document.getElementById('ccCard').classList.add('hidden'); return; }   // 雲端沒有這支
+  document.getElementById('ccCard').classList.remove('hidden');
+  // 從首頁「監視器待查核」點進來（#cc）：卡片是非同步出現的，載完再捲過去
+  if (location.hash === '#cc' && !loadCctv.scrolled) { loadCctv.scrolled = true; document.getElementById('ccCard').scrollIntoView(); }
+  CC = new Map(d.pending.map(x => [x.id, x]));
+  document.getElementById('ccCount').textContent = d.pending.length ? `${d.pending.length} 項` : '';
+  document.getElementById('ccList').innerHTML = d.pending.length ? d.pending.map(x => `
+    <div class="cc-item">
+      <img src="/api/cctv-hazards/annotated/${x.snapshot_id}?f=${x.id}" alt="監視器截圖" loading="lazy"
+           onclick="window.open('/static/cctv-hazards.html?snap=${x.snapshot_id}', '_blank')" title="點開看大圖與其他項目">
+      <div>
+        <div class="meta">${esc(x.taken_at)}・${esc(x.label || x.camera)}（${esc(x.camera)}）・標號 ${x.no}</div>
+        <p><span class="cc-sev s${x.severity}">${SEV_TEXT[x.severity]}</span><b>${esc(x.category)}</b>${x.location ? '〔' + esc(x.location) + '〕' : ''}</p>
+        <p>${esc(x.description)}</p>
+        ${x.suggestion ? `<p class="muted">建議：${esc(x.suggestion)}</p>` : ''}
+        <div class="cc-btns">
+          <button type="button" onclick="openCc(${x.id})">確認屬實・開立缺失</button>
+          <button class="ghost" type="button" onclick="openCx(${x.id})">排除</button>
+          <a href="/api/cctv-hazards/finding/${x.id}/report.pdf" target="_blank" rel="noopener"><button class="ghost" type="button">查核單</button></a>
+        </div>
+      </div>
+    </div>`).join('') : '<p class="muted">目前沒有待查核的監視器初判項目。</p>';
+  const wrap = document.getElementById('ccDoneWrap');
+  wrap.classList.toggle('hidden', !d.handled.length);
+  document.getElementById('ccDoneCount').textContent = d.handled.length ? `（${d.handled.length}）` : '';
+  document.getElementById('ccDone').innerHTML = d.handled.map(x => `<li>${esc(x.taken_at)} ${esc(x.label || x.camera)}・<b>${esc(x.category)}</b>：${esc(x.description)}
+    ── ${x.check.status === 'confirmed' ? `已開立缺失 <b>${esc(x.check.finding_no)}</b>` : `已排除（${esc(x.check.note || '')}）`}
+    <span class="muted">${esc(x.check.checker_name || '')} ${esc((x.check.checked_at || '').slice(11))}</span></li>`).join('');
+}
+
+const ccWhat = x => `${x.taken_at} ${x.label || x.camera}・${x.category}：${x.description}`;
+
+async function openCc(id) {
+  const x = CC.get(id);
+  ccId = id;
+  document.getElementById('ccWhat').textContent = ccWhat(x);
+  document.getElementById('ccChecker').value = pref('ccChecker');
+  document.getElementById('ccSev').value = SEV_FINDING[x.severity] || 'major';
+  document.getElementById('ccPerson').value = '';
+  document.getElementById('ccDesc').value = x.description;
+  document.getElementById('ccDisp').innerHTML = dispositionHtml('cc');
+  syncDisposition('cc');
+  if (!VENDORS) {
+    try { VENDORS = await API.get('/api/vendors'); } catch (e) { VENDORS = []; }
+    document.getElementById('ccVendor').innerHTML = '<option value="">（未定）</option>'
+      + VENDORS.map(v => `<option value="${v.id}">${esc(v.name)}</option>`).join('');
+  }
+  document.getElementById('ccVendor').value = '';
+  document.getElementById('ccDlg').showModal();
+}
+document.getElementById('ccCancel').onclick = () => document.getElementById('ccDlg').close();
+document.getElementById('ccSend').onclick = async () => {
+  const checker = document.getElementById('ccChecker').value.trim();
+  if (!checker) { toast('請填寫查核人員姓名'); return; }
+  const disp = readDisposition('cc');
+  if (!disp) { toast('請至少勾一種處置方式'); return; }
+  if (disp.action_type === 'scheduled' && !disp.due_date) { toast('請填改善期限'); return; }
+  pref('ccChecker', checker);
+  try {
+    const r = await API.post(`/api/cctv-hazards/finding/${ccId}/confirm`, {
+      ...disp, checker_name: checker, severity: document.getElementById('ccSev').value,
+      vendor_id: document.getElementById('ccVendor').value || null,
+      responsible_person: document.getElementById('ccPerson').value.trim() || null,
+      description: document.getElementById('ccDesc').value.trim() || null,
+    });
+    document.getElementById('ccDlg').close();
+    toast(`已開立缺失 ${r.no}`);
+    load(); loadCctv();
+  } catch (e) { toast('開立失敗：' + e.message); }
+};
+
+const CX_QUICK = ['畫面誤判', '現場已排除', '非本工地範圍'];
+function openCx(id) {
+  ccId = id;
+  document.getElementById('cxWhat').textContent = ccWhat(CC.get(id));
+  document.getElementById('cxChecker').value = pref('ccChecker');
+  document.getElementById('cxReason').value = '';
+  document.getElementById('cxQuick').innerHTML = CX_QUICK.map(t =>
+    `<button class="ghost" type="button" onclick="document.getElementById('cxReason').value='${t}'">${t}</button>`).join('');
+  document.getElementById('cxDlg').showModal();
+}
+document.getElementById('cxCancel').onclick = () => document.getElementById('cxDlg').close();
+document.getElementById('cxSend').onclick = async () => {
+  const checker = document.getElementById('cxChecker').value.trim();
+  const reason = document.getElementById('cxReason').value.trim();
+  if (!checker) { toast('請填寫查核人員姓名'); return; }
+  if (!reason) { toast('請填寫排除原因'); return; }
+  pref('ccChecker', checker);
+  try {
+    await API.post(`/api/cctv-hazards/finding/${ccId}/dismiss`, { checker_name: checker, reason });
+    document.getElementById('cxDlg').close();
+    toast('已排除');
+    loadCctv();
   } catch (e) { toast('送出失敗：' + e.message); }
 };
 </script>
