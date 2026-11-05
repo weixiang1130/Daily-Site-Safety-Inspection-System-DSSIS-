@@ -1429,8 +1429,10 @@ def brand_asset(name: str):
 
 @app.get("/api/branding")
 def branding():
-    """品牌識別。前端據此渲染版頭，公司名稱不寫死在程式碼或版控中。"""
-    return BRANDING
+    """品牌識別。前端據此渲染版頭，公司名稱不寫死在程式碼或版控中。
+    logo：有沒有放公司標誌檔（版頭才去要圖；沒放就顯示公司名稱文字）。"""
+    return {**BRANDING, "logo": all(os.path.isfile(os.path.join(BRAND_DIR, f))
+                                    for f in BRAND_FILES.values())}
 
 
 @app.get("/api/health")

@@ -28,10 +28,20 @@ async function renderBrand(subtitleKey = 'system_name') {
   const el = document.getElementById('brand');
   if (!el) return b;
   const org = b.org_short || b.org_name || '';
-  el.innerHTML = `
-    <span class="mark"></span>
-    <span class="name">${esc(b[subtitleKey] || '')}</span>
-    ${org ? `<span class="sub">${esc(org)}</span>` : ''}`;
+  // 公司標誌｜系統名稱。標誌圖只有地端提供（b.logo）；雲端與沒放 LOGO 檔的主機用公司名稱文字，
+  // 不去要圖——雲端每個 /api 請求都算函式額度，要一個必定 404 的圖不划算
+  const orgHtml = `<span class="org">${esc(org)}</span>`;
+  const logo = b.logo
+    ? `<span class="logo"><img class="logo-mark" src="/api/brand/mark" alt=""><img class="logo-word" src="/api/brand/wordmark" alt="${esc(org)}"></span>`
+    : (org ? orgHtml : '');
+  el.innerHTML = `<a class="home" href="/static/home.html" title="回首頁">${logo}
+    ${logo ? '<span class="sep" aria-hidden="true"></span>' : ''}
+    <span class="name">${esc(b[subtitleKey] || '')}</span></a>`;
+  // 圖讀不到（檔案被移走）就退回文字，不留破圖
+  el.querySelectorAll('.logo img').forEach(img => img.addEventListener('error', () => {
+    const box = img.closest('.logo');
+    if (box) box.outerHTML = orgHtml;
+  }, { once: true }));
   if (b.system_name) {
     const t = document.querySelector('title');
     if (t && t.dataset.suffix !== 'done') {

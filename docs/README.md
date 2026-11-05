@@ -383,7 +383,7 @@ set INGEST_TOKENS=vendor-a:<權杖>,vendor-b:<權杖>,vendor-c:<權杖>
 | `frontend/style.css` | 元件樣式，**只消費權杖，不硬寫色碼** |
 
 - **換色只需改 `brand.css`**，元件樣式一行都不用動
-- 深色情境（戰情室大螢幕）是同一組色階的深色端，用 `.theme-dark` 切換，
+- 深色元素（各頁最上方的品牌列 `--bg-topbar`）取同一組色階的深色端（slate），
   不是另一套配色，因此品牌調性一致
 - KPI 數字與章節編號使用等寬字並開啟 `tabular-nums`，是版面的視覺重心
 - `▎` 幾何標記用於區段標題，取代圖示
@@ -400,6 +400,17 @@ set BRAND_SHORT_NAME=○○營造
 ```
 
 未設定時顯示中性的預設名稱。設定後版頭、頁面標題即為完整品牌。
+
+### 版頭品牌列與公司標誌
+
+每頁最上方是深藍品牌列：**公司標誌｜系統名稱**（`common.js` 的 `renderBrand`），點標誌回首頁。
+
+- 真實標誌圖**不進版控**：放 `backend/data/brand-mark.local.png`（圓形標誌）與
+  `brand-wordmark.local.png`（淺色字標，給深色底用），`.gitignore` 已排除 `*.local.*`。
+- 地端 `/api/branding` 在兩個檔案都在時回 `logo: true`，版頭才去 `/api/brand/{mark,wordmark}` 要圖；
+  沒有標誌時改顯示公司名稱文字，版型相同。
+- 雲端目前不送 `logo`，版頭顯示公司名稱文字：雲端每個 `/api` 請求都算函式額度，
+  不去要一張可能不存在的圖。工地看板的標誌另走雲端 Blob（`backend/tools/upload_brand_logo.py`）。
 
 ---
 

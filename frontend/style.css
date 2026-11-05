@@ -14,47 +14,55 @@
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  padding: var(--sp-3) var(--sp-5);
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border);
+  padding: var(--sp-2) var(--sp-5);
+  min-height: 60px;
+  box-sizing: border-box;
+  background: var(--bg-topbar);
+  color: #fff;
 }
 
+/* 品牌列：公司標誌｜系統名稱。標誌只在地端有（真實 LOGO 不進版控），
+   沒有標誌時以公司名稱文字代替，版型相同 */
 .brand {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--sp-3);
   min-width: 0;
 }
-.brand .mark {
-  width: 3px;
-  height: 22px;
-  background: var(--accent);
-  flex: none;
-  transform: translateY(3px);
-}
-.brand .name {
+.brand a.home { display: flex; align-items: center; gap: var(--sp-3); color: inherit; text-decoration: none; min-width: 0; }
+.brand .logo { display: flex; align-items: center; gap: 10px; flex: none; }
+.brand .logo img { display: block; width: auto; }
+/* 標誌本身是深藍橢圓，貼在深藍底上會糊掉：外圍描一圈白（同公司系統的版頭） */
+.brand .logo .logo-mark { height: 36px; padding: 2px; background: #fff; border-radius: 50%; }
+.brand .logo .logo-word { height: 32px; }
+.brand .org {
   font-family: var(--font-cjk);
-  font-size: var(--fs-h2);
+  font-size: var(--fs-h3);
   font-weight: 700;
   letter-spacing: var(--ls-wide);
-  color: var(--text-primary);
   white-space: nowrap;
 }
-.brand .sub {
-  font-family: var(--font-heading);
-  font-size: var(--fs-xs);
-  letter-spacing: var(--ls-label);
-  text-transform: uppercase;
-  color: var(--text-muted);
+.brand .sep { width: 1px; height: 26px; background: rgba(255, 255, 255, .45); flex: none; }
+.brand .name {
+  font-family: var(--font-cjk);
+  font-size: var(--fs-h3);
+  font-weight: 700;
+  letter-spacing: var(--ls-wide);
+  color: #fff;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar .spacer { flex: 1; }
 .topbar .who {
   font-size: var(--fs-sm);
-  color: var(--text-secondary);
+  color: rgba(255, 255, 255, .78);
   white-space: nowrap;
 }
+.topbar button.ghost { color: #fff; border-color: rgba(255, 255, 255, .45); }
+.topbar button.ghost:hover { background: rgba(255, 255, 255, .12); border-color: #fff; }
+.topbar button:focus-visible, .brand a.home:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 /* 頁面容器預設寬版（2026-11-05 起）：各頁曾逐頁加 .wide，新頁照慣例寫 .wrap 又退回
    窄版。現在預設就寬；.wide 保留相容，.full 是撐滿整個畫面（監視器頁）。 */
@@ -610,7 +618,11 @@ table.rec-table .act-btns a { display: inline-flex; }
   /* 手機放不下帳號名稱：疊到標題上，按鈕也被擠成兩行 */
   .topbar .who { display: none; }
   .topbar button, .topbar a { white-space: nowrap; flex-shrink: 0; }
-  body:not(.war) .brand .sub { display: none; }
+  .brand .logo .logo-mark { height: 30px; }
+  .brand .logo .logo-word { height: 24px; }
+  .brand { gap: var(--sp-2); }
+  .brand a.home { gap: var(--sp-2); }
+  .brand .name { font-size: var(--fs-body); }
   :root { --fs-display: 2rem; --fs-metric: 2.25rem; }
 }
 

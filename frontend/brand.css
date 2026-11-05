@@ -56,6 +56,7 @@
   --bg-surface:    #ffffff;
   --bg-sunken:     var(--sand-100);
   --bg-inverse:    var(--slate-800);
+  --bg-topbar:     var(--slate-700);   /* 版頭品牌列（深藍底、白字） */
 
   --border:        var(--sand-200);
   --border-strong: var(--sand-300);
