@@ -627,6 +627,12 @@ class CctvHazardFinding(Base):
     location = Column(Unicode(128))                 # 畫面中的位置，如「左下鋼梁堆置處」
     suggestion = Column(UnicodeText)                # 建議作為
     basis = Column(Unicode(255))                    # 法規依據，由類別對照 GUIDE 帶出，不由模型自填
+    # 危害在畫面中的框（占圖寬高的比例 0～1，左上為原點）。判讀規則 v2 起才有；
+    # 看不出明確位置（例如整區雜亂）可以留空，主畫面就只列文字不畫框
+    box_x = Column(Numeric(5, 4))
+    box_y = Column(Numeric(5, 4))
+    box_w = Column(Numeric(5, 4))
+    box_h = Column(Numeric(5, 4))
 
     __table_args__ = (
         Index("ix_cctv_finding_review", "review_id"),

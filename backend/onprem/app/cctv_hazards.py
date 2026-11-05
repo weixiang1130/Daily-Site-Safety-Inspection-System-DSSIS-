@@ -40,7 +40,10 @@ def _finding_dict(f: CctvHazardFinding) -> dict:
     return {"category": f.category, "severity": f.severity,
             "severity_label": SEVERITY.get(f.severity, "?"),
             "description": f.description, "location": f.location,
-            "suggestion": f.suggestion, "basis": f.basis}
+            "suggestion": f.suggestion, "basis": f.basis,
+            # 畫面框（比例）：[左, 上, 寬, 高]；沒有框的危害為 None
+            "box": ([float(f.box_x), float(f.box_y), float(f.box_w), float(f.box_h)]
+                    if f.box_x is not None and f.box_w is not None else None)}
 
 
 def overview(db: Session, day: date, expected: list) -> dict:

@@ -41,7 +41,7 @@ UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 
 # 判讀規則版本：cctv_review_prompt.md 的判讀標準有實質修改時加一號。
 # 同一張圖每個版本各判一次，舊版判讀保留，可比對改版前後的差異。
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"    # v2：每項危害加畫面框 box（2026-11-05）
 
 # 危害類別＝工地看板與缺失統計共用的詞彙（work_hazards.GUIDE）＋「其他」。
 # 不讓模型自創類別：自由文字的類別無法統計。
@@ -123,6 +123,26 @@ def _int(v, lo, hi, name):
     return n
 
 
+def _box(raw, sid) -> dict:
+    """危害框 [左, 上, 右, 下]（占圖寬高比例 0～1）→ box_x/y/w/h。沒給就全部留空。
+
+    用比例而不是像素：模型看到的圖可能被縮過，像素座標對不回原圖；比例不受影響。
+    """
+    empty = {"box_x": None, "box_y": None, "box_w": None, "box_h": None}
+    if raw in (None, [], ""):
+        return empty
+    try:
+        x1, y1, x2, y2 = (float(v) for v in raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"snapshot {sid}：box 必須是 [左, 上, 右, 下] 四個 0～1 的數字：{raw!r}")
+    x1, x2 = sorted((min(max(x1, 0.0), 1.0), min(max(x2, 0.0), 1.0)))
+    y1, y2 = sorted((min(max(y1, 0.0), 1.0), min(max(y2, 0.0), 1.0)))
+    if x2 - x1 < 0.005 or y2 - y1 < 0.005:
+        raise ValueError(f"snapshot {sid}：box 太小或寬高為 0：{raw!r}")
+    return {"box_x": round(x1, 4), "box_y": round(y1, 4),
+            "box_w": round(x2 - x1, 4), "box_h": round(y2 - y1, 4)}
+
+
 def cmd_record(path: str) -> str:
     with open(path, encoding="utf-8-sig") as f:
         data = json.load(f)
@@ -145,7 +165,8 @@ def cmd_record(path: str) -> str:
                 raise ValueError(f"snapshot {sid}：危害缺 description")
             hz.append({"category": cat, "severity": _int(h.get("severity"), 1, 3, "severity"),
                        "description": desc, "location": (h.get("location") or "")[:128] or None,
-                       "suggestion": (h.get("suggestion") or "").strip() or None})
+                       "suggestion": (h.get("suggestion") or "").strip() or None,
+                       **_box(h.get("box"), sid)})
         risk = _int(r.get("risk_level", max([h["severity"] for h in hz], default=0)), 0, 3, "risk_level")
         if hz and risk == 0:
             risk = max(h["severity"] for h in hz)       # 列了危害卻說無風險：以最高嚴重度為準

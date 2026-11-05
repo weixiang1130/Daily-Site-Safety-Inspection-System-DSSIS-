@@ -27,7 +27,21 @@
   .cam.r3 { border-top-color:var(--critical-600); }
   .cam.r2 { border-top-color:var(--warn-600); }
   .cam.r1 { border-top-color:var(--ok-600); }
-  .cam img { width:100%; aspect-ratio:16/9; object-fit:cover; display:block; cursor:zoom-in; background:var(--bg-sunken); }
+  /* 圖不裁切（height:auto）：框的座標是占原圖的比例，object-fit:cover 裁掉邊緣的話框就對不準 */
+  .cam img { width:100%; height:auto; display:block; cursor:zoom-in; background:var(--bg-sunken); }
+  .shot { position:relative; line-height:0; overflow:hidden; }
+  .hbox { position:absolute; border:3px solid #e5484d; border-radius:3px; box-shadow:0 0 0 1px rgba(0,0,0,.55); box-sizing:border-box; transition:opacity .15s; }
+  .hbox.s2 { border-color:#f5a524; } .hbox.s1 { border-color:#30a46c; }
+  .hbox .num { position:absolute; left:-3px; top:-3px; transform:translateY(-100%); background:#e5484d; color:#fff; font:600 12px/1.5 var(--font-body, sans-serif); padding:0 6px; border-radius:3px 3px 0 0; white-space:nowrap; }
+  .hbox.s2 .num { background:#f5a524; color:#1b1300; } .hbox.s1 .num { background:#30a46c; }
+  .hbox.rt .num { left:auto; right:-3px; }
+  /* ontop＝標籤放框的下緣：框貼著圖頂、或奇數項（與相鄰框的標籤錯開，巢狀框才不會疊在一起） */
+  .hbox.ontop .num { transform:none; top:auto; bottom:-3px; border-radius:0 0 3px 3px; transform:translateY(100%); }
+  .shot.hl .hbox:not(.hl) { opacity:.2; }
+  .hbox.hl { border-width:4px; }
+  .modal .hbox { cursor:pointer; }
+  .flist li.hl { background:var(--bg-sunken); border-radius:4px; }
+  .fnum { display:inline-block; min-width:1.4em; text-align:center; font-weight:600; }
   .cam .noimg { aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:var(--text-muted); background:var(--bg-sunken); }
   .cam .body { padding:var(--sp-3); font-size:var(--fs-sm); }
   .cam .title { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-2); margin-bottom:var(--sp-2); }
@@ -48,7 +62,9 @@
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; padding:var(--sp-4); z-index:50; }
   .modal.hidden { display:none; }
   .modal .box { background:var(--bg-surface); border-radius:var(--radius); max-width:1200px; width:100%; max-height:95vh; overflow:auto; display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); }
-  .modal img { width:100%; display:block; }
+  .modal img { width:100%; height:auto; display:block; }
+  /* 框的高度是占 .shot 的比例：.shot 必須剛好包住圖，不能被格線撐高 */
+  .modal .shot { align-self:start; }
   .modal .info { padding:var(--sp-4); font-size:var(--fs-sm); }
   .modal .basis { color:var(--text-muted); font-size:var(--fs-xs); }
   @media (max-width:900px) { .modal .box { grid-template-columns:1fr; } }
@@ -97,7 +113,7 @@
 
 <div class="modal hidden" id="modal">
   <div class="box">
-    <div><img id="mImg" alt="截圖"></div>
+    <div class="shot" id="mShot"><img id="mImg" alt="截圖"></div>
     <div class="info" id="mInfo"></div>
   </div>
 </div>
@@ -111,6 +127,13 @@ const lvlTag = (r, reviewed) => !reviewed ? '<span class="lvl na">待判讀</spa
 const hm = iso => iso ? iso.slice(11, 16) : '—';
 let selected = {};          // 畫面 → 使用者點選的歷史截圖 id
 
+// 危害框：box＝[左, 上, 寬, 高]（占原圖比例）。編號＝危害清單的順序，圖上與清單對得起來
+function boxesHtml(fs) {
+  return fs.map((f, i) => f.box ? `<div class="hbox s${f.severity} ${(f.box[1] < 0.06 || (i % 2 && f.box[1] + f.box[3] < 0.94)) ? 'ontop' : ''} ${f.box[0] + f.box[2] > 0.75 ? 'rt' : ''}" data-i="${i}"
+      style="left:${f.box[0] * 100}%;top:${f.box[1] * 100}%;width:${f.box[2] * 100}%;height:${f.box[3] * 100}%"
+      title="${esc(f.category)}：${esc(f.description)}"><span class="num">${i + 1} ${esc(f.category)}</span></div>` : '').join('');
+}
+
 function camHtml(c) {
   const pickId = selected[c.camera];
   const s = c.latest;
@@ -122,14 +145,14 @@ function camHtml(c) {
   const fs = s.findings || [];
   const list = !s.reviewed ? '<p class="meta">剛拍攝，等待判讀</p>'
     : s.usable === false ? `<p class="meta">畫面無法判讀：${esc(s.scene || '')}</p>`
-    : fs.length ? `<ul>${fs.slice(0, 3).map(f => `<li><span class="lvl r${f.severity}">${f.severity_label}</span>
+    : fs.length ? `<ul style="list-style:none;padding-left:0">${fs.slice(0, 3).map((f, i) => `<li><span class="fnum">${i + 1}</span><span class="lvl r${f.severity}">${f.severity_label}</span>
         <b>${esc(f.category)}</b> ${esc(f.description)}</li>`).join('')}</ul>`
       + (fs.length > 3 ? `<p class="meta">另有 ${fs.length - 3} 項，點圖看全部</p>` : '')
     : '<p class="meta">未見明顯危害</p>';
   const dots = c.history.map(h => `<span class="dot ${h.reviewed ? 'r' + (h.risk_level ?? 0) : ''} ${h.id === (pickId || s.id) ? 'on' : ''}"
       data-cam="${esc(c.camera)}" data-id="${h.id}" title="${h.reviewed ? RISK[h.risk_level ?? 0] : '待判讀'}">${h.taken_at}</span>`).join('');
   return `<div class="cam r${s.reviewed ? (s.risk_level ?? 0) : ''}">
-    <img src="/api/cctv-hazards/image/${s.id}" loading="lazy" data-id="${s.id}" alt="${esc(c.camera)} 截圖">
+    <div class="shot"><img src="/api/cctv-hazards/image/${s.id}" loading="lazy" data-id="${s.id}" alt="${esc(c.camera)} 截圖">${boxesHtml(fs)}</div>
     <div class="body">
       <div class="title"><b>${esc(c.camera)}</b>${label}${lvlTag(s.risk_level, s.reviewed)}</div>
       <div class="meta">${hm(s.taken_at)} 拍攝${s.people_count != null ? `・約 ${s.people_count} 人` : ''}
@@ -184,14 +207,18 @@ async function openDetail(id) {
   const s = await API.get('/api/cctv-hazards/snapshot/' + id);
   document.getElementById('mImg').src = '/api/cctv-hazards/image/' + id;
   const fs = s.findings || [];
+  const shot = document.getElementById('mShot');
+  shot.querySelectorAll('.hbox').forEach(b => b.remove());
+  shot.classList.remove('hl');
+  shot.insertAdjacentHTML('beforeend', boxesHtml(fs));
   document.getElementById('mInfo').innerHTML = `
     <div class="title" style="display:flex;justify-content:space-between;gap:8px">
       <b>${esc(s.camera)}${s.label ? '（' + esc(s.label) + '）' : ''}</b>${lvlTag(s.risk_level, s.reviewed)}</div>
     <p class="meta">${s.taken_at.replace('T', ' ')}${s.people_count != null ? `・約 ${s.people_count} 人` : ''}</p>
     ${s.scene ? `<p><b>畫面：</b>${esc(s.scene)}</p>` : ''}
     ${s.work_items ? `<p><b>推定工項：</b>${esc(s.work_items)}</p>` : ''}
-    ${!s.reviewed ? '<p class="meta">尚未判讀</p>' : fs.length ? '<ol>' + fs.map(f => `<li style="margin-bottom:10px">
-      <span class="lvl r${f.severity}">${f.severity_label}</span> <b>${esc(f.category)}</b>${f.location ? '〔' + esc(f.location) + '〕' : ''}
+    ${!s.reviewed ? '<p class="meta">尚未判讀</p>' : fs.length ? '<ol class="flist" style="list-style:none;padding-left:0">' + fs.map((f, i) => `<li data-i="${i}" style="margin-bottom:10px;padding:4px 6px">
+      <span class="fnum">${i + 1}</span><span class="lvl r${f.severity}">${f.severity_label}</span> <b>${esc(f.category)}</b>${f.location ? '〔' + esc(f.location) + '〕' : ''}${f.box ? '' : ' <span class="basis">（無標示框）</span>'}
       ${esc(f.description)}${f.suggestion ? `<br>建議：${esc(f.suggestion)}` : ''}
       ${f.basis ? `<br><span class="basis">依據：${esc(f.basis)}</span>` : ''}</li>`).join('') + '</ol>'
       : '<p>未見明顯危害。</p>'}
@@ -199,13 +226,35 @@ async function openDetail(id) {
     <button class="ghost" onclick="closeModal()">關閉</button>`;
   document.getElementById('modal').classList.remove('hidden');
 }
-function closeModal() { document.getElementById('modal').classList.add('hidden'); }
+function closeModal() {
+  document.getElementById('modal').classList.add('hidden');
+  if (new URLSearchParams(location.search).has('snap')) history.replaceState(null, '', location.pathname);
+}
+
+// 清單與圖上的框互相對照：滑過（或點）其中一個，另一個跟著亮、其餘的框變淡
+function highlight(i) {
+  const shot = document.getElementById('mShot');
+  shot.classList.toggle('hl', i != null);
+  shot.querySelectorAll('.hbox').forEach(b => b.classList.toggle('hl', b.dataset.i === String(i)));
+  document.querySelectorAll('#mInfo .flist li').forEach(li => li.classList.toggle('hl', li.dataset.i === String(i)));
+}
+document.addEventListener('mouseover', ev => {
+  const el = ev.target.closest('#mInfo .flist li, #mShot .hbox');
+  if (el) highlight(el.dataset.i);
+  else if (ev.target.closest('#modal')) highlight(null);
+});
 
 document.addEventListener('click', ev => {
   const dot = ev.target.closest('.dot');
   if (dot) { selected[dot.dataset.cam] = Number(dot.dataset.id); load(); return; }
-  const img = ev.target.closest('.cam img');
-  if (img) { openDetail(img.dataset.id); return; }
+  const box = ev.target.closest('#mShot .hbox');
+  if (box) {
+    highlight(box.dataset.i);
+    document.querySelector(`#mInfo .flist li[data-i="${box.dataset.i}"]`)?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  const img = ev.target.closest('.cam .shot');
+  if (img) { openDetail(img.querySelector('img').dataset.id); return; }
   const li = ev.target.closest('.high-list li');
   if (li) { openDetail(li.dataset.id); return; }
   if (ev.target.id === 'modal') closeModal();
@@ -221,6 +270,9 @@ document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeModal
   let followToday = true;
   dayEl.addEventListener('change', () => { followToday = dayEl.value === today(); selected = {}; load(); });
   await load();
+  // 從即時監看點進來：?snap=<截圖編號> 直接打開那張的標示與判讀
+  const snap = new URLSearchParams(location.search).get('snap');
+  if (snap && /^\d+$/.test(snap)) openDetail(snap).catch(e => toast('找不到這張截圖：' + e.message));
   setInterval(() => {
     if (followToday && dayEl.value !== today()) { dayEl.value = today(); selected = {}; }
     load();

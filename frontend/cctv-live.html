@@ -38,6 +38,10 @@
   .badge.r1, .badge.r0 { background:#2f7d4f; color:#fff; }
   .hz { font-size:14px; line-height:1.4; text-shadow:0 1px 2px #000; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
   .grid.focus .hz { -webkit-line-clamp:6; font-size:16px; }
+  .ov a.see { pointer-events:auto; color:#fff; background:rgba(229,72,77,.9); border-radius:4px; padding:2px 8px; font-size:13px; text-decoration:none; white-space:nowrap; margin-left:6px; }
+  .ov a.see.s2 { background:rgba(217,163,26,.95); color:#1b1300; }
+  .ov a.see.s1 { background:rgba(47,125,79,.95); }
+  .ov a.see:hover { outline:2px solid #fff; }
   .age { font-size:12px; color:#a9b0ba; white-space:nowrap; font-variant-numeric:tabular-nums; }
   .age.stale { color:#ffb4b4; }
   .off { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#ffb4b4; font-size:15px; background:rgba(0,0,0,.55); }
@@ -72,7 +76,7 @@ function tileHtml(c) {
     <div class="off hidden">連線中…</div>
     <div class="ov top"><span class="name">${esc(c.camera)}<small>${esc(c.label || '')}</small></span>
       <span class="badge" data-role="badge">AI 待判讀</span></div>
-    <div class="ov bottom"><span class="hz" data-role="hz"></span><span class="age" data-role="age"></span></div>
+    <div class="ov bottom"><span class="hz" data-role="hz"></span><span style="display:flex;align-items:center;gap:6px"><span class="age" data-role="age"></span><span data-role="see"></span></span></div>
   </div>`;
 }
 
@@ -139,8 +143,9 @@ async function refreshAi() {
     const badge = t.el.querySelector('[data-role=badge]');
     const hz = t.el.querySelector('[data-role=hz]');
     t.el.classList.remove('r1', 'r2', 'r3');
+    const see = t.el.querySelector('[data-role=see]');
     if (!s || !s.reviewed) {
-      badge.className = 'badge'; badge.textContent = 'AI 待判讀'; hz.textContent = ''; continue;
+      badge.className = 'badge'; badge.textContent = 'AI 待判讀'; hz.textContent = ''; see.innerHTML = ''; continue;
     }
     const r = s.risk_level ?? 0;
     badge.className = 'badge r' + r;
@@ -149,8 +154,11 @@ async function refreshAi() {
     const fs = s.findings || [];
     // 疊在即時畫面上的是「那個時間點」的判讀，標出時間，避免被當成現在的狀況
     hz.textContent = fs.length
-      ? fs.slice(0, focused ? 6 : 2).map(f => `【${f.severity_label}】${f.category}：${f.description}`).join('　')
+      ? fs.slice(0, focused ? 6 : 2).map((f, i) => `${i + 1}【${f.severity_label}】${f.category}：${f.description}`).join('　')
       : (s.usable === false ? '' : '未見明顯危害');
+    // 危害框畫在「判讀的那張截圖」上，不畫在即時畫面——即時畫面裡的人和機具早就移動了
+    see.innerHTML = fs.length
+      ? `<a class="see s${fs[0].severity}" href="/static/cctv-hazards.html?snap=${s.id}" target="_blank" rel="noopener">看標示 ${fs.length} 項 ›</a>` : '';
   }
 }
 
@@ -177,7 +185,10 @@ function setFocus(cam) {
   if (cams.length <= 4) grid.style.gridTemplateColumns = 'repeat(2, minmax(0,1fr))';
   for (const el of grid.querySelectorAll('.tile')) {
     tiles[el.dataset.cam] = { el, timer: null, at: null, url: null };
-    el.addEventListener('click', () => setFocus(focused === el.dataset.cam ? null : el.dataset.cam));
+    el.addEventListener('click', ev => {
+      if (ev.target.closest('a')) return;        // 「看標示」連結不觸發放大
+      setFocus(focused === el.dataset.cam ? null : el.dataset.cam);
+    });
   }
   // 錯開啟動，不要六個畫面同一瞬間打 NVR
   Object.keys(tiles).forEach((k, i) => setTimeout(() => refreshTile(k), i * 300));
