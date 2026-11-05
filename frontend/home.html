@@ -12,7 +12,7 @@
   .home-head .today { color:var(--text-muted); font-size:var(--fs-sm); }
   .kpis.home { grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); margin-bottom:var(--sp-5); }
   .kpis.home a { color:inherit; text-decoration:none; }
-  .kpis.home .kpi { height:100%; box-sizing:border-box; transition:border-color .15s; }
+  .kpis.home .kpi { height:100%; box-sizing:border-box; transition:border-color var(--ease); }
   .kpis.home a:hover .kpi { border-color:var(--border-strong); }
   .kpi .sub { font-size:var(--fs-xs); color:var(--text-muted); margin-top:4px; min-height:1.2em;
               white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -24,7 +24,7 @@
   .entries { display:flex; flex-direction:column; gap:var(--sp-2); }
   .entry { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-3);
            border:1px solid var(--border); border-radius:var(--radius-sm); padding:10px 14px;
-           color:inherit; text-decoration:none; background:var(--bg-surface); transition:border-color .15s, background .15s; }
+           color:inherit; text-decoration:none; background:var(--bg-surface); transition:border-color var(--ease), background var(--ease); }
   .entry:hover { border-color:var(--border-strong); background:var(--bg-sunken); }
   .entry.primary { background:var(--slate-800, #243447); color:#fff; border-color:transparent; }
   .entry.primary:hover { background:var(--slate-700, #2f4258); }
@@ -39,25 +39,28 @@
   .split > .col { display:flex; flex-direction:column; gap:var(--sp-4); }
   .split .card { margin:0; }
   @media (max-width:1100px) { .split { grid-template-columns:1fr; } }
+  /* 手機：工地人員最常做的是填報，排在數字前面，不必往下滑 */
+  .home-top { display:flex; flex-direction:column; }
+  @media (max-width:700px) { .home-top .groups { order:-1; } }
 
   /* 監視器待查核（只有地端） */
   .cc-mini { display:flex; flex-direction:column; gap:var(--sp-2); }
   .cc-mini a { display:grid; grid-template-columns:120px minmax(0,1fr); gap:var(--sp-3); align-items:center;
                color:inherit; text-decoration:none; border:1px solid var(--border); border-radius:var(--radius-sm); padding:6px; }
   .cc-mini a:hover { border-color:var(--border-strong); }
-  .cc-mini img { width:100%; border-radius:3px; display:block; background:#000; }
+  .cc-mini img { width:100%; height:auto; border-radius:var(--radius-sm); display:block; background:#000; }
   .cc-mini p { margin:0; font-size:var(--fs-sm); }
   .cc-mini .m { color:var(--text-muted); font-size:var(--fs-xs); }
-  .sev { display:inline-block; padding:0 7px; border-radius:9px; color:#fff; font-size:var(--fs-xs); margin-right:4px; }
-  .sev.s3 { background:#e53935; } .sev.s2 { background:#ef6c00; }
+  .sev { display:inline-block; padding:0 7px; border-radius:var(--radius-sm); color:#fff; font-size:var(--fs-xs); margin-right:4px; }
+  .sev.s3 { background:var(--critical-600); } .sev.s2 { background:var(--warn-600); }
 
   /* 缺失分析（原舊戰情室的分析區） */
   .ana h3 { font-size:var(--fs-sm); margin:var(--sp-3) 0 var(--sp-2); color:var(--text-secondary); }
   .ana h3:first-of-type { margin-top:0; }
   .bars .r { display:grid; grid-template-columns:7.5em minmax(0,1fr) 2.5em; gap:8px; align-items:center; font-size:var(--fs-sm); margin-bottom:4px; }
   .bars .lbl { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .bars .track { height:10px; background:var(--bg-sunken); border-radius:5px; overflow:hidden; }
-  .bars .track i { display:block; height:100%; background:var(--slate-600, #4a5d73); border-radius:5px; }
+  .bars .track { height:10px; background:var(--bg-sunken); border-radius:var(--radius-sm); overflow:hidden; }
+  .bars .track i { display:block; height:100%; background:var(--slate-600, #4a5d73); border-radius:var(--radius-sm); }
   .bars .v { text-align:right; font-variant-numeric:tabular-nums; }
   .spark { display:flex; align-items:flex-end; gap:3px; height:64px; }
   .spark div { flex:1; background:var(--slate-500, #6b7d92); border-radius:2px 2px 0 0; min-height:2px; }
@@ -82,7 +85,8 @@
     <p class="lede">填報自主檢查與協議巡視；缺失、監視器初判與現場狀況都從這裡進入。</p>
   </div>
 
-  <!-- 今日概況：點數字直接到對應清單 -->
+  <div class="home-top">
+  <!-- 今日概況：點數字直接到對應清單（帶篩選） -->
   <div class="grid kpis home" id="mini"></div>
 
   <div class="card hidden" id="pendingCard">
@@ -109,7 +113,8 @@
       <p class="desc">環境、出工、危害與監視器判讀警示集中在工地看板。</p>
       <div class="entries">
         <a class="entry hidden" id="warRoomLink" href="/static/dashboard.html"><span><b>工地看板</b><small>戰情室大螢幕：環境、出工、危害、監視器警示</small></span><span class="go">›</span></a>
-        <a class="entry hidden" id="cctvLink" href="/static/cctv-hazards.html"><span><b>監視器</b><small>即時畫面、判讀結果與危害標示</small></span><span class="go">›</span></a>
+        <a class="entry hidden" id="cctvGridLink" href="/static/cctv-grid.html"><span><b>監視器即時六格</b><small>六個畫面即時取像，疊上最近一次危害判讀</small></span><span class="go">›</span></a>
+        <a class="entry hidden" id="cctvLink" href="/static/cctv-hazards.html"><span><b>監視器判讀結果</b><small>判讀結果、危害標示與查核單</small></span><span class="go">›</span></a>
       </div>
     </div>
 
@@ -119,7 +124,7 @@
       <p class="desc">回報改善 → 待複驗 → 職安人員覆驗通過才結案。</p>
       <div class="entries">
         <a class="entry" href="/static/findings.html"><span><b>缺失清單／複驗</b><small>改善回報、覆驗、退回</small></span><span class="go">›</span></a>
-        <a class="entry hidden" id="ccLink" href="/static/findings.html#cc"><span><b>監視器待查核</b><small>確認屬實開立缺失，或排除</small></span><span class="count" id="ccLinkCount"></span></a>
+        <a class="entry hidden" id="ccLink" href="/static/findings.html#cc"><span><b>監視器待查核</b><small>確認屬實開立缺失，或排除</small></span><span class="go">›</span></a>
       </div>
     </div>
 
@@ -133,6 +138,7 @@
         <a class="entry hidden" id="adminLink" href="/static/admin.html"><span><b>系統管理</b><small>工地、廠商、密碼</small></span><span class="go">›</span></a>
       </div>
     </div>
+  </div>
   </div>
 
   <div class="split">
@@ -187,10 +193,10 @@ function bars(id, rows) {
   // 入口只在跑得起的那一側顯示：工地看板與監視器只在地端（雲端開了只會 404）；
   // 出工資料庫只有雲端有 /api/worklog/*
   const brand = brand0 || {};
-  const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
   show('warRoomLink', brand.war_room);
   show('boardSetLink', brand.war_room);
   show('cctvLink', brand.cctv_hazards);
+  show('cctvGridLink', brand.cctv_hazards);
   show('monGroup', brand.war_room || brand.cctv_hazards);
   show('worklogLink', brand.worklog_db && ['admin', 'manager', 'safety'].includes(me.role));
   // 系統管理的 API 只在雲端：地端送 admin_page=false 就不顯示入口
@@ -204,21 +210,27 @@ function bars(id, rows) {
     document.getElementById('adminChapter').textContent = '03';
   }
 
+  // 所有請求一起發，誰先回來誰先畫；各自失敗只影響自己那一塊
   const recent = Promise.all([
     API.get('/api/inspections?days=14'), API.get('/api/coordinations?days=14')
   ]);
+  if (brand.analytics) loadAnalytics();           // 缺失分析只有地端有
+  if (brand.sign_flow !== false) loadSignPending(); // 簽核只在雲端；地端不打必定 404 的請求
 
   // 今日概況：缺失三個數字（兩側都有）＋監視器待查核（只有地端）
   const [d, cc] = await Promise.all([
     API.get('/api/findings/summary'),
-    brand.cctv_hazards ? API.get('/api/cctv-hazards/checks').catch(() => null) : Promise.resolve(null),
+    brand.cctv_hazards ? API.get('/api/cctv-hazards/checks').catch(e => ({ error: e.message }))
+                       : Promise.resolve(null),
   ]);
   const kpis = [
     ['accent', d.findings_today, '今日缺失', '今天新開立', '/static/findings.html'],
-    ['warn', d.open, '未結案', '待改善或待複驗', '/static/findings.html'],
-    ['critical', d.overdue, '逾期未改善', '已過改善期限', '/static/findings.html'],
+    ['warn', d.open, '未結案', '改善中＋待複驗', '/static/findings.html?status=unclosed'],
+    ['critical', d.overdue, '逾期未改善', '已過改善期限', '/static/findings.html?overdue=1'],
   ];
-  if (cc) {
+  if (cc && cc.error) {
+    kpis.push(['warn', '—', '監視器待查核', '暫時讀不到', '/static/findings.html#cc']);
+  } else if (cc) {
     const top = cc.pending[0];
     kpis.push([cc.pending.length ? 'warn' : 'ok', cc.pending.length, '監視器待查核',
                top ? `${top.label || top.camera}・${top.category}` : '目前沒有', '/static/findings.html#cc']);
@@ -227,23 +239,29 @@ function bars(id, rows) {
     <a href="${href}"><div class="panel kpi ${c}"><div class="n">${n}</div><div class="l">${l}</div>
       <div class="sub" title="${esc(sub)}">${esc(sub)}</div></div></a>`).join('');
 
-  if (cc) {
-    show('ccLink', true);
-    document.getElementById('ccLinkCount').textContent = cc.pending.length ? `${cc.pending.length} 項` : '';
+  if (brand.cctv_hazards) show('ccLink', true);
+  if (cc && !cc.error) {
     show('ccCard', true);
     document.getElementById('ccCount').textContent = cc.pending.length ? `${cc.pending.length} 項` : '';
-    const SEV = { 3: '高', 2: '中' };
+    // 縮圖只顯示 120px：要 320 寬的小圖（約 15KB），不要 1600 寬的大圖（約 400KB）
     document.getElementById('ccMini').innerHTML = cc.pending.length ? cc.pending.slice(0, 4).map(x => `
-      <a href="/static/findings.html#cc">
-        <img src="/api/cctv-hazards/annotated/${x.snapshot_id}?f=${x.id}" alt="" loading="lazy">
-        <div><p><span class="sev s${x.severity}">${SEV[x.severity] || ''}</span><b>${esc(x.category)}</b></p>
-          <p class="m">${esc(x.taken_at)}・${esc(x.label || x.camera)}</p>
+      <a href="/static/findings.html#cc-${x.id}" title="到缺失清單查核這一項">
+        <img src="/api/cctv-hazards/annotated/${x.snapshot_id}?f=${x.id}&w=320" alt="" loading="lazy" width="320" height="180">
+        <div><p><span class="sev s${x.severity}">${esc(x.severity_label)}</span><b>${esc(x.category)}</b></p>
+          <p class="m">${esc((x.taken_date && x.taken_date !== today() ? x.taken_date.slice(5) + ' ' : '') + x.taken_at)}・${esc(x.label || x.camera)}</p>
           <p class="m" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.description)}</p></div>
       </a>`).join('') + (cc.pending.length > 4 ? `<p class="muted" style="margin:0">另有 ${cc.pending.length - 4} 項</p>` : '')
       : '<p class="muted" style="margin:0">目前沒有待查核的監視器初判項目。</p>';
   }
 
-  // 缺失分析：只有地端有這支端點，雲端拿不到就整塊不顯示
+  const [insp, coord] = await recent;
+  renderRecent(insp, coord, brand);
+})();
+
+function show(id, on) { document.getElementById(id).classList.toggle('hidden', !on); }
+
+/** 缺失分析：災害類別分布、廠商缺失排行、近 14 日趨勢（只有地端） */
+function loadAnalytics() {
   API.get('/api/findings/analytics?days=30').then(a => {
     show('anaCard', true);
     bars('anaHazard', a.by_hazard);
@@ -254,8 +272,10 @@ function bars(id, rows) {
     document.getElementById('anaTrendLabels').innerHTML =
       `<span>${a.trend[0].date.slice(5)}</span><span>${a.trend[a.trend.length - 1].date.slice(5)}</span>`;
   }).catch(() => {});
+}
 
-  // 地端沒有這個端點，也不是在地端填單：拿不到就不顯示
+/** 待簽核（只有雲端） */
+function loadSignPending() {
   API.get('/api/sign/pending').then(list => {
     if (!list.length) return;
     document.getElementById('pendingCard').classList.remove('hidden');
@@ -264,8 +284,9 @@ function bars(id, rows) {
         <span class="muted">${esc(p.date)}　${esc(p.building || p.site)}　已簽 ${p.signed}／${p.total}</span></div>
       <a class="sign-go" href="${esc(p.url)}"><button type="button">接著簽</button></a></div>`).join('');
   }).catch(() => {});
+}
 
-  const [insp, coord] = await recent;
+function renderRecent(insp, coord, brand) {
   // 單一工地之後，棟別才是有資訊量的欄位；舊資料沒有棟別時退回工地名
   const rows = [
     ...insp.map(i => ({ d: i.inspect_date, t: i.form_title, s: i.building || i.site,
@@ -286,7 +307,7 @@ function bars(id, rows) {
       <td>${r.url ? `<a href="${r.url}" target="_blank">PDF</a>` : ''}
         ${brand.worklog_db ? `<a href="/static/sign.html?${r.doc}">開啟</a>` : ''}</td>
     </tr>`).join('')}</tbody></table></div>` : '<p class="muted">近 14 日尚無單據。</p>';
-})();
+}
 
 document.getElementById('out').onclick = async () => {
   await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });

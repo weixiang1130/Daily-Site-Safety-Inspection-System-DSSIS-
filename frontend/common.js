@@ -328,10 +328,11 @@ const DISPOSITION_OPTS = [['onsite', '立即改善'], ['scheduled', '限期改�
                           ['proxy', '代工'], ['deduct', '扣款']];
 
 /** 處置勾選區＋期限＋扣款金額。key 是這筆缺失在頁面上的識別字。 */
-function dispositionHtml(key) {
+/* preset＝預先勾選的處置（預設立即改善；傳 null 不預勾，讓填寫的人自己選） */
+function dispositionHtml(key, preset = 'onsite') {
   return `<label>處置方式（可複選）</label>
     <div class="disp">${DISPOSITION_OPTS.map(([v, l]) => `<label class="chk">
-      <input type="checkbox" id="dp-${v}-${key}" value="${v}"${v === 'onsite' ? ' checked' : ''}
+      <input type="checkbox" id="dp-${v}-${key}" value="${v}"${v === preset ? ' checked' : ''}
              onchange="syncDisposition('${key}', this)"> ${l}</label>`).join('')}</div>
     <div class="row">
       <div id="duewrap-${key}" class="hidden"><label>改善期限</label><input type="date" id="due-${key}"></div>
@@ -853,8 +854,11 @@ const Combo = {
       // 按選單不能讓輸入框失焦，否則 focusout 先把選單關掉，點擊就落空
       this.menu.addEventListener('mousedown', e => e.preventDefault());
       this.menu.addEventListener('click', e => this.onClick(e));
-      document.body.appendChild(this.menu);
     }
+    // 輸入框在開著的對話框（showModal）裡時，選單要掛進那個對話框：對話框在最上層，
+    // 掛在 body 的選單會被壓在底下，看不到也點不到
+    const host = input.closest('dialog[open]') || document.body;
+    if (this.menu.parentNode !== host) host.appendChild(this.menu);
     this.input = input;
     this.render();
   },
@@ -898,8 +902,16 @@ const Combo = {
 
   place() {
     const r = this.input.getBoundingClientRect();
-    this.menu.style.left = (r.left + window.scrollX) + 'px';
-    this.menu.style.top = (r.bottom + window.scrollY + 2) + 'px';
+    const host = this.menu.parentNode;
+    if (host && host.tagName === 'DIALOG') {
+      // 對話框是 fixed 定位，選單以它（含捲動）為基準
+      const d = host.getBoundingClientRect();
+      this.menu.style.left = (r.left - d.left - host.clientLeft + host.scrollLeft) + 'px';
+      this.menu.style.top = (r.bottom - d.top - host.clientTop + host.scrollTop + 2) + 'px';
+    } else {
+      this.menu.style.left = (r.left + window.scrollX) + 'px';
+      this.menu.style.top = (r.bottom + window.scrollY + 2) + 'px';
+    }
     this.menu.style.minWidth = r.width + 'px';
   },
 

@@ -266,21 +266,22 @@ def main():
         total_findings += n
 
         # 原始單據上這些缺失都已註明改善完成並經職安簽核，
-        # 因此補登時一併走完「改善 → 複驗結案」，否則儀表板會顯示
-        # 結案率 0%、且已完成的限期改善項目被誤判為逾期。
+        # 因此補登時一併走完「改善 → 複驗結案」，否則首頁與看板會把
+        # 已完成的項目算成未結案、限期改善項目被誤判為逾期。
         closed = closeout(r.get("finding_ids", []), payload["findings"])
 
         site_name = next(x["name"] for x in sites if x["code"] == doc["site_code"])
         print(f"✓ {name}　{doc['work_date']}　{site_name}　"
               f"COORD-{r['coordination_id']:06d}　缺失 {n} 筆（結案 {closed}）")
 
-    s, d = call("/api/dashboard?days=30")
+    print(f"\n匯入完成，共 {total_findings} 筆缺失。")
+    s, k = call("/api/findings/summary")
     if s == 200:
-        k = d["kpi"]
-        print(f"\n匯入完成，共 {total_findings} 筆缺失。")
-        print(f"儀表板：缺失 {k['findings_range']} 筆／未結案 {k['open']}／"
-              f"逾期 {k['overdue']}／結案率 {k['closed_rate']}%")
-        print("災害分布：" + "、".join(
+        print(f"缺失概況：今日 {k['findings_today']} 筆／未結案 {k['open']}／"
+              f"逾期 {k['overdue']}")
+    s, d = call("/api/findings/analytics?days=30")
+    if s == 200:
+        print(f"近 {d['days']} 日災害分布：" + "、".join(
             f"{x['label']} {x['count']}" for x in d["by_hazard"][:6]))
         print("廠商排行：" + "、".join(
             f"{x['label']} {x['count']}" for x in d["by_vendor"][:5]))

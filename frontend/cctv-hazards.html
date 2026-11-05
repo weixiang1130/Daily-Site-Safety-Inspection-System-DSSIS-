@@ -22,8 +22,6 @@
   .chip .new { font-size:var(--fs-xs); margin-left:6px; text-decoration:underline; }
   .high-list { margin:0; padding-left:1.2em; }
   .high-list li { margin-bottom:var(--sp-2); cursor:pointer; }
-  /* 撐滿整個畫面：6 個畫面一眼看完，不留兩側空白 */
-  .wrap.full { max-width:none; padding-left:clamp(16px,2.5vw,40px); padding-right:clamp(16px,2.5vw,40px); }
   .cams { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:var(--sp-4); }
   .cam { border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; background:var(--bg-surface); border-top:4px solid var(--border); }
   .cam.r3 { border-top-color:var(--critical-600); }
@@ -32,13 +30,14 @@
   /* 圖不裁切（height:auto）：框的座標是占原圖的比例，object-fit:cover 裁掉邊緣的話框就對不準 */
   .cam img { width:100%; height:auto; display:block; cursor:zoom-in; background:var(--bg-sunken); }
   .shot { position:relative; line-height:0; overflow:hidden; }
-  .hbox { position:absolute; border:3px solid #e5484d; border-radius:3px; box-shadow:0 0 0 1px rgba(0,0,0,.55); box-sizing:border-box; transition:opacity .15s; }
-  .hbox.s2 { border-color:#f5a524; } .hbox.s1 { border-color:#30a46c; }
-  .hbox .num { position:absolute; left:-3px; top:-3px; transform:translateY(-100%); background:#e5484d; color:#fff; font:600 12px/1.5 var(--font-body, sans-serif); padding:0 6px; border-radius:3px 3px 0 0; white-space:nowrap; }
-  .hbox.s2 .num { background:#f5a524; color:#1b1300; } .hbox.s1 .num { background:#30a46c; }
+  /* 框疊在照片上，要比介面色更醒目；與伺服器畫框（看板、縮圖、查核單）用同一組顏色 */
+  .hbox { position:absolute; border:3px solid #e53935; border-radius:var(--radius-sm); box-shadow:0 0 0 1px rgba(0,0,0,.55); box-sizing:border-box; transition:opacity var(--ease); }
+  .hbox.s2 { border-color:#ff9800; } .hbox.s1 { border-color:#43a047; }
+  .hbox .num { position:absolute; left:-3px; top:-3px; transform:translateY(-100%); background:#e53935; color:#fff; font:600 12px/1.5 var(--font-body, sans-serif); padding:0 6px; border-radius:var(--radius-sm) var(--radius-sm) 0 0; white-space:nowrap; }
+  .hbox.s2 .num { background:#ff9800; color:#1b1300; } .hbox.s1 .num { background:#43a047; }
   .hbox.rt .num { left:auto; right:-3px; }
   /* ontop＝標籤放框的下緣：框貼著圖頂、或奇數項（與相鄰框的標籤錯開，巢狀框才不會疊在一起） */
-  .hbox.ontop .num { transform:none; top:auto; bottom:-3px; border-radius:0 0 3px 3px; transform:translateY(100%); }
+  .hbox.ontop .num { transform:none; top:auto; bottom:-3px; border-radius:0 0 var(--radius-sm) var(--radius-sm); transform:translateY(100%); }
   .shot.hl .hbox:not(.hl) { opacity:.2; }
   .hbox.hl { border-width:4px; }
   .modal .hbox { cursor:pointer; }
@@ -51,7 +50,9 @@
   .cam ul { margin:var(--sp-2) 0 0; padding-left:1.1em; }
   .cam li { margin-bottom:4px; }
   .dots { display:flex; gap:4px; flex-wrap:wrap; margin-top:var(--sp-2); }
-  .dot { font-size:var(--fs-xs); padding:1px 6px; border-radius:var(--radius-sm); border:1px solid var(--border); cursor:pointer; color:var(--text-muted); }
+  .dot { font:inherit; font-size:var(--fs-xs); padding:1px 6px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg-surface); cursor:pointer; color:var(--text-muted); }
+  .dot.na { background:var(--bg-sunken); color:var(--text-muted); border-style:dashed; }
+  .cam .shot:focus-visible, .high-list li:focus-visible, .dot:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .dot.r3 { background:var(--critical-100); color:var(--critical-600); }
   .dot.r2 { background:var(--warn-100); color:var(--warn-600); }
   .dot.r1, .dot.r0 { background:var(--ok-100); color:var(--ok-600); }
@@ -69,9 +70,10 @@
   .modal .shot { align-self:start; }
   .modal .info { padding:var(--sp-4); font-size:var(--fs-sm); }
   .modal .basis { color:var(--text-muted); font-size:var(--fs-xs); }
-  .rpt { display:inline-block; margin-left:6px; padding:1px 8px; border:1px solid var(--border, #ccc); border-radius:10px;
+  .rpt { display:inline-block; margin-left:6px; padding:1px 8px; border:1px solid var(--border, #ccc); border-radius:var(--radius-sm);
          font-size:var(--fs-xs); color:inherit; text-decoration:none; white-space:nowrap; }
   .rpt:hover { background:rgba(0,0,0,.06); }
+  .rpt.done { border-color:var(--critical-600); }
   @media (max-width:900px) { .modal .box { grid-template-columns:1fr; } }
 
 </style>
@@ -80,6 +82,7 @@
 <div class="topbar">
   <div class="brand" id="brand"></div>
   <div class="spacer"></div>
+  <a href="/static/cctv-grid.html"><button class="ghost">即時六格</button></a>
   <a href="/static/dashboard.html"><button class="ghost">工地看板</button></a>
   <a href="/static/home.html"><button class="ghost">首頁</button></a>
 </div>
@@ -92,7 +95,7 @@
       <label class="meta">日期 <input type="date" id="day"></label>
     </div>
     <p class="lede">上班時間隨機截圖，自動判讀職安危害。<b>初判結果、供安衛人員複核</b>，不是缺失紀錄；
-      要開缺失請到現場確認後另行填報。</p>
+      到現場確認後，在缺失清單「確認屬實」開立缺失或排除（各項的「到缺失清單查核」）。</p>
     <p class="meta" id="status">載入中…</p>
   </div>
 
@@ -117,7 +120,7 @@
   <div class="cams" id="cams"></div>
 </div>
 
-<div class="modal hidden" id="modal">
+<div class="modal hidden" id="modal" role="dialog" aria-modal="true" aria-label="判讀截圖與危害項目">
   <div class="box">
     <div class="shot" id="mShot"><img id="mImg" alt="截圖"></div>
     <div class="info" id="mInfo"></div>
@@ -131,7 +134,9 @@ const lvlTag = (r, reviewed) => !reviewed ? '<span class="lvl na">待判讀</spa
   : r == null ? '<span class="lvl na">無法判讀</span>'
   : `<span class="lvl r${r}">${RISK[r]}</span>`;
 const hm = iso => iso ? iso.slice(11, 16) : '—';
-let selected = {};          // 畫面 → 使用者點選的歷史截圖 id
+let selected = {};          // 畫面 → 使用者點選的歷史截圖 id（點最新那顆＝回到跟隨最新）
+let LOGGED = false;         // 查核單與「到缺失清單查核」要登入；內網免登入看的人不顯示
+let lastFocus = null;
 
 // 危害框：box＝[左, 上, 寬, 高]（占原圖比例）。編號＝危害清單的順序，圖上與清單對得起來
 function boxesHtml(fs) {
@@ -155,10 +160,17 @@ function camHtml(c) {
         <b>${esc(f.category)}</b> ${esc(f.description)}</li>`).join('')}</ul>`
       + (fs.length > 3 ? `<p class="meta">另有 ${fs.length - 3} 項，點圖看全部</p>` : '')
     : '<p class="meta">未見明顯危害</p>';
-  const dots = c.history.map(h => `<span class="dot ${h.reviewed ? 'r' + (h.risk_level ?? 0) : ''} ${h.id === (pickId || s.id) ? 'on' : ''}"
-      data-cam="${esc(c.camera)}" data-id="${h.id}" title="${h.reviewed ? RISK[h.risk_level ?? 0] : '待判讀'}">${h.taken_at}</span>`).join('');
-  return `<div class="cam r${s.reviewed ? (s.risk_level ?? 0) : ''}">
-    <div class="shot"><img src="/api/cctv-hazards/image/${s.id}" loading="lazy" data-id="${s.id}" alt="${esc(c.camera)} 截圖">${boxesHtml(fs)}</div>
+  // 無法判讀（usable=false，risk_level 為 null）不能畫成綠色「無明顯危害」
+  const dotCls = h => !h.reviewed ? '' : h.usable === false ? 'na' : 'r' + (h.risk_level ?? 0);
+  const dotTip = h => !h.reviewed ? '待判讀' : h.usable === false ? '無法判讀' : RISK[h.risk_level ?? 0];
+  const lastId = c.history.length ? c.history[c.history.length - 1].id : null;
+  const dots = c.history.map(h => `<button type="button" class="dot ${dotCls(h)} ${h.id === (pickId || s.id) ? 'on' : ''}"
+      data-cam="${esc(c.camera)}" data-id="${h.id}" data-last="${h.id === lastId ? 1 : 0}"
+      title="${h.taken_at} ${dotTip(h)}" aria-label="${h.taken_at} ${dotTip(h)}">${h.taken_at}</button>`).join('');
+  const riskCls = s.reviewed && s.usable !== false ? 'r' + (s.risk_level ?? 0) : '';
+  // 卡片寬約 300～450px：載 640 寬的縮小原圖（框是比例座標，照樣對得準），放大才載原圖
+  return `<div class="cam ${riskCls}">
+    <div class="shot" tabindex="0" role="button" aria-label="${esc(c.camera)} 放大看危害標示"><img src="/api/cctv-hazards/image/${s.id}?w=640" loading="lazy" data-id="${s.id}" alt="${esc(c.camera)} 截圖">${boxesHtml(fs)}</div>
     <div class="body">
       <div class="title"><b>${esc(c.camera)}</b>${label}${lvlTag(s.risk_level, s.reviewed)}</div>
       <div class="meta">${hm(s.taken_at)} 拍攝${s.people_count != null ? `・約 ${s.people_count} 人` : ''}
@@ -196,8 +208,8 @@ async function load() {
   const hc = document.getElementById('highCard');
   hc.style.display = d.high.length ? '' : 'none';
   document.getElementById('high').innerHTML = d.high.map(h =>
-    `<li data-id="${h.snapshot_id}">${h.taken_at}・${esc(h.camera)}${h.label ? '（' + esc(h.label) + '）' : ''}・
-      <b>${esc(h.category)}</b>：${esc(h.description)}${rptLink(h.id)}${checkHtml(h.check)}</li>`).join('');
+    `<li data-id="${h.snapshot_id}" tabindex="0">${h.taken_at}・${esc(h.camera)}${h.label ? '（' + esc(h.label) + '）' : ''}・
+      <b>${esc(h.category)}</b>：${esc(h.description)}${rptLink(h.id)}${checkHtml(h.check, h.id)}</li>`).join('');
 
   // 使用者點過歷史時點的畫面，保留他的選擇（重新整理不跳回最新）
   for (const c of d.cameras) {
@@ -226,26 +238,31 @@ async function openDetail(id) {
     ${!s.reviewed ? '<p class="meta">尚未判讀</p>' : fs.length ? '<ol class="flist" style="list-style:none;padding-left:0">' + fs.map((f, i) => `<li data-i="${i}" style="margin-bottom:10px;padding:4px 6px">
       <span class="fnum">${i + 1}</span><span class="lvl r${f.severity}">${f.severity_label}</span> <b>${esc(f.category)}</b>${f.location ? '〔' + esc(f.location) + '〕' : ''}${f.box ? '' : ' <span class="basis">（無標示框）</span>'}
       ${esc(f.description)}${f.suggestion ? `<br>建議：${esc(f.suggestion)}` : ''}
-      ${f.basis ? `<br><span class="basis">依據：${esc(f.basis)}</span>` : ''}${rptLink(f.id)}${checkHtml(f.check, true)}</li>`).join('') + '</ol>'
+      ${f.basis ? `<br><span class="basis">依據：${esc(f.basis)}</span>` : ''}${rptLink(f.id)}${checkHtml(f.check, f.id)}</li>`).join('') + '</ol>'
       : '<p>未見明顯危害。</p>'}
     ${s.reviewed ? `<p class="basis">初判結果，請現場確認</p>` : ''}
-    <button class="ghost" onclick="closeModal()">關閉</button>`;
+    <button class="ghost" type="button" id="mClose" onclick="closeModal()">關閉</button>`;
+  lastFocus = document.activeElement;
   document.getElementById('modal').classList.remove('hidden');
+  document.getElementById('mClose').focus();
 }
 // 查核單：單一危害項目印出來到現場查核、手寫簽名（PDF 由伺服器即時產生）
 function rptLink(id) {
-  return id ? ` <a class="rpt" href="/api/cctv-hazards/finding/${id}/report.pdf" target="_blank" rel="noopener" title="產生這一項的現場查核單（PDF）">產生查核單</a>` : '';
+  return id && LOGGED ? ` <a class="rpt" href="/api/cctv-hazards/finding/${id}/report.pdf" target="_blank" rel="noopener" title="產生這一項的現場查核單（PDF）">產生查核單</a>` : '';
 }
-// 現場查核狀態：屬實已開缺失／已排除；未處理的在缺失清單查核
-function checkHtml(c, withLink) {
+// 現場查核狀態：屬實已開缺失／已排除；未處理的連到缺失清單直接放大查核「這一項」
+function checkHtml(c, id) {
   if (c) return c.status === 'confirmed'
-    ? ` <span class="rpt" style="border-color:#e53935">已開立缺失 ${esc(c.finding_no || '')}</span>`
-    : ` <span class="rpt">已排除：${esc(c.note || '')}</span>`;
-  return withLink ? ' <a class="rpt" href="/static/findings.html" target="_blank" rel="noopener">到缺失清單查核</a>' : '';
+    ? ` <span class="rpt done">已開立缺失 ${esc(c.finding_no || '')}</span>`
+    : ` <span class="rpt">已排除${c.note ? '：' + esc(c.note) : ''}</span>`;
+  return id && LOGGED ? ` <a class="rpt" href="/static/findings.html#cc-${id}" target="_blank" rel="noopener">到缺失清單查核</a>` : '';
 }
 function closeModal() {
-  document.getElementById('modal').classList.add('hidden');
+  const m = document.getElementById('modal');
+  if (m.classList.contains('hidden')) return;
+  m.classList.add('hidden');
   if (new URLSearchParams(location.search).has('snap')) history.replaceState(null, '', location.pathname);
+  if (lastFocus && lastFocus.focus) lastFocus.focus();
 }
 
 
@@ -265,7 +282,12 @@ document.addEventListener('mouseover', ev => {
 document.addEventListener('click', ev => {
   if (ev.target.closest('a.rpt')) return;          // 開查核單，不要順便打開大圖
   const dot = ev.target.closest('.dot');
-  if (dot) { selected[dot.dataset.cam] = Number(dot.dataset.id); load(); return; }
+  if (dot) {
+    if (dot.dataset.last === '1') delete selected[dot.dataset.cam];      // 之後有新判讀會自動換上
+    else selected[dot.dataset.cam] = Number(dot.dataset.id);
+    load();
+    return;
+  }
   const box = ev.target.closest('#mShot .hbox');
   if (box) {
     highlight(box.dataset.i);
@@ -279,8 +301,12 @@ document.addEventListener('click', ev => {
   if (ev.target.id === 'modal') closeModal();
 });
 document.addEventListener('keydown', ev => {
-  if (ev.key !== 'Escape') return;
-  if (!document.getElementById('modal').classList.contains('hidden')) closeModal();
+  if (ev.key === 'Escape') { closeModal(); return; }
+  // 卡片圖與高風險清單可用鍵盤打開（Enter／空白鍵）
+  if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('.cam .shot, .high-list li')) {
+    ev.preventDefault();
+    ev.target.click();
+  }
 });
 
 (async () => {
@@ -293,8 +319,9 @@ document.addEventListener('keydown', ev => {
   dayEl.addEventListener('change', () => { followToday = dayEl.value === today(); selected = {}; load(); });
   const q = new URLSearchParams(location.search);
   const snap = q.get('snap');
+  try { LOGGED = !!(await API.get('/api/me')).user; } catch (e) { LOGGED = false; }
   await load();
-  // ?snap=<截圖編號>：直接打開那張的標示與判讀（戰情室、缺失清單點進來）
+  // ?snap=<截圖編號>：直接打開那張的標示與判讀（書籤或分享連結用）
   if (snap && /^\d+$/.test(snap)) openDetail(snap).catch(e => toast('找不到這張截圖：' + e.message));
   setInterval(() => {
     if (followToday && dayEl.value !== today()) { dayEl.value = today(); selected = {}; }

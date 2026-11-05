@@ -85,10 +85,11 @@ def main():
 
     print(f"\n已刪除 {len(victims_c)} 張協議單、{len(victims_i)} 張巡檢單、{n} 筆缺失。")
 
-    _, d = call("/api/dashboard?days=3650")
-    k = d["kpi"]
-    print(f"儀表板：缺失 {k['findings_range']}　未結案 {k['open']}　"
-          f"逾期 {k['overdue']}　結案率 {k['closed_rate']}%")
+    # 舊戰情室彙總 /api/dashboard 已退役（2026-11-05）；首頁的概況數字不分期間
+    s, k = call("/api/findings/summary")
+    if s == 200:
+        print(f"缺失概況：今日 {k['findings_today']}　未結案 {k['open']}　"
+              f"逾期 {k['overdue']}")
 
 
 if __name__ == "__main__":

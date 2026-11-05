@@ -138,10 +138,11 @@ def main():
     print(f"8) 設備查詢　{len(latest)} 筆，最新 metric={latest[0]['metric']}"
           if latest else "8) 設備查詢　無資料")
 
-    d = get("/api/dashboard?days=30")
-    k = d["kpi"]
-    print(f"9) 儀表板　今日缺失 {k['findings_today']}／未結案 {k['open']}／"
-          f"逾期 {k['overdue']}／結案率 {k['closed_rate']}%")
+    # 舊戰情室彙總 /api/dashboard 已退役（2026-11-05），改查首頁用的兩支
+    k = get("/api/findings/summary")
+    print(f"9) 缺失概況　今日缺失 {k['findings_today']}／未結案 {k['open']}／"
+          f"逾期 {k['overdue']}")
+    d = get("/api/findings/analytics?days=30")
     print(f"          災害分布 {[(x['label'], x['count']) for x in d['by_hazard'][:3]]}")
     print(f"          廠商排行 {[(x['label'], x['count']) for x in d['by_vendor'][:3]]}")
 

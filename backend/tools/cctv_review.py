@@ -1,24 +1,22 @@
-"""監視器截圖的 AI 危害辨識——資料進出工具（判讀本身由 Claude 做）。
+"""監視器截圖的危害判讀——資料進出工具（判讀本身由桌面版排程做）。
 
-本機沒有 API 金鑰，判讀由 Claude 桌面版的排程任務執行：任務照
+本機沒有 API 金鑰，判讀由桌面版的排程任務執行：任務照
 backend/tools/cctv_review_prompt.md 的步驟，用這支工具取得待判讀清單、
 自己看圖、把結果寫成 JSON 再交回來入庫。這支工具只負責「資料」：
   - 哪些圖還沒判讀（以判讀規則版本區分，改版後舊圖可重跑）
   - 當天 LINE 出工回報摘要（判讀參考，也存進資料庫供日後重現）
   - 驗證判讀結果、由危害類別帶出法規依據（法條不讓模型自己寫，避免編造）
-  - 產出每日 HTML 報告（圖＋判讀）
+  - 當天摘要（排程回報用）
 
 用法（在 backend/onprem 目錄下執行）
-  python ../tools/cctv_review.py pending [--date 2026-11-05] [--limit 40]
+  python ../tools/cctv_review.py pending [--date 2026-11-05] [--limit 60]
   python ../tools/cctv_review.py record <結果.json>
-  python ../tools/cctv_review.py report [--date 2026-11-05]
   python ../tools/cctv_review.py summary [--date 2026-11-05]
 """
 
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import os
 import sys
@@ -28,31 +26,30 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ONPREM = os.path.join(os.path.dirname(HERE), "onprem")
 sys.path.insert(0, ONPREM)
 
-from app.envfile import env, load_env  # noqa: E402
+from app.envfile import load_env  # noqa: E402
 
 load_env()
 
+from app.cctv import snap_site_code  # noqa: E402
 from app.db import (  # noqa: E402
-    BASE_DIR, CctvHazardFinding, CctvHazardReview, CctvSnapshot, SessionLocal, WorkLog, init_db,
+    UPLOAD_DIR, CctvHazardCheck, CctvHazardFinding, CctvHazardReview, CctvSnapshot,
+    SessionLocal, WorkLog, init_db,
 )
 from app.work_hazards import GUIDE, guide_of  # noqa: E402
-
-UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 
 # 判讀規則版本：cctv_review_prompt.md 的判讀標準有實質修改時加一號。
 # 同一張圖每個版本各判一次，舊版判讀保留，可比對改版前後的差異。
 PROMPT_VERSION = "v2"    # v2：每項危害加畫面框 box（2026-11-05）
 REVIEWER = "排程判讀"
 
+# 待判讀往回找幾天：排程只在桌面版 app 開著、上班時間跑，某天下午沒開或傍晚才開機，
+# 當天剩下的截圖要在之後補判，不能因為「已經不是今天」就永遠停在待判讀。
+LOOKBACK_DAYS = 3
+
 # 危害類別＝工地看板與缺失統計共用的詞彙（work_hazards.GUIDE）＋「其他」。
 # 不讓模型自創類別：自由文字的類別無法統計。
 CATEGORIES = list(GUIDE.keys()) + ["其他"]
 SEVERITY = {1: "低", 2: "中", 3: "高"}
-RISK = {0: "無明顯危害", 1: "低", 2: "中", 3: "高"}
-
-
-def site_code() -> str:
-    return env("CCTV_SNAP_SITE") or env("PRIMARY_SITE_CODE") or "SITE"
 
 
 def _day_range(d: date):
@@ -64,15 +61,17 @@ def work_context(d: date) -> str:
 
     只放判讀用得到的欄位：棟別、廠商、人數、工種、施作項目。
     出工＝當天投入的人力，不代表畫面當下在場（2026-10-30 檢討會）。
+    人數未知（None）的照列——與工地看板 worklog_section 同一規則，只排除更正為 0 的。
     """
     with SessionLocal() as s:
         rows = (s.query(WorkLog).filter(WorkLog.report_date == d)
                 .order_by(WorkLog.building, WorkLog.vendor).all())
     lines = []
     for r in rows:
-        if not r.headcount:
+        if r.headcount == 0:
             continue
-        parts = [r.building or "未註明棟別", r.vendor, f"{r.headcount}人"]
+        parts = [r.building or "未註明棟別", r.vendor,
+                 f"{r.headcount}人" if r.headcount is not None else "人數未回報"]
         if r.trade:
             parts.append(f"工種：{r.trade}")
         if r.tasks:
@@ -84,29 +83,47 @@ def work_context(d: date) -> str:
 # ---------------------------------------------------------------------------
 # pending：待判讀清單
 # ---------------------------------------------------------------------------
+def _checked_snapshot_ids(s):
+    """已有項目被現場查核過（確認或排除）的截圖：不再重判。
+
+    重判會產生新的危害項目，查核紀錄掛在舊項目上——已排除的誤判會以新項目
+    回到待查核，已印出的查核單編號也會對不上。
+    """
+    return (s.query(CctvHazardReview.snapshot_id)
+            .join(CctvHazardFinding, CctvHazardFinding.review_id == CctvHazardReview.id)
+            .join(CctvHazardCheck, CctvHazardCheck.cctv_finding_id == CctvHazardFinding.id))
+
+
 def cmd_pending(d: date, limit: int) -> dict:
-    lo, hi = _day_range(d)
+    lo, _ = _day_range(d - timedelta(days=LOOKBACK_DAYS - 1))
+    _, hi = _day_range(d)
     with SessionLocal() as s:
         reviewed = s.query(CctvHazardReview.snapshot_id).filter(
             CctvHazardReview.prompt_version == PROMPT_VERSION)
         snaps = (s.query(CctvSnapshot)
-                 .filter(CctvSnapshot.site_code == site_code(),
+                 .filter(CctvSnapshot.site_code == snap_site_code(),
                          CctvSnapshot.taken_at >= lo, CctvSnapshot.taken_at < hi,
-                         ~CctvSnapshot.id.in_(reviewed))
+                         ~CctvSnapshot.id.in_(reviewed),
+                         ~CctvSnapshot.id.in_(_checked_snapshot_ids(s)))
                  .order_by(CctvSnapshot.taken_at, CctvSnapshot.camera)
                  .limit(limit).all())
-    items = []
+    items, dates = [], []
     for sn in snaps:
         path = os.path.normpath(os.path.join(UPLOAD_DIR, sn.file_path))
         if not os.path.exists(path):
             continue                                    # 檔案已依保留天數刪除
+        day = sn.taken_at.date().isoformat()
+        if day not in dates:
+            dates.append(day)
         items.append({"snapshot_id": sn.id, "camera": sn.camera, "camera_label": sn.camera_label,
-                      "taken_at": sn.taken_at.strftime("%Y-%m-%d %H:%M:%S"), "image_path": path})
+                      "taken_at": sn.taken_at.strftime("%Y-%m-%d %H:%M:%S"),
+                      "work_date": day, "image_path": path})
     return {
-        "date": d.isoformat(), "site_code": site_code(), "prompt_version": PROMPT_VERSION,
+        "date": d.isoformat(), "site_code": snap_site_code(), "prompt_version": PROMPT_VERSION,
         "categories": CATEGORIES,
         "category_guide": {k: [m["text"] for m in v] for k, v in GUIDE.items()},
-        "work_context": work_context(d),
+        # 依截圖日期查對應那天的出工（補判前幾天的圖時，要看那一天的出工）
+        "work_context": {day: work_context(date.fromisoformat(day)) for day in dates},
         "pending": items,
     }
 
@@ -122,6 +139,17 @@ def _int(v, lo, hi, name):
     if not lo <= n <= hi:
         raise ValueError(f"{name} 必須在 {lo}～{hi}：{n}")
     return n
+
+
+def _bool(v, sid) -> bool:
+    """JSON 布林或常見字串。不能用 bool()：bool("false") 是 True。"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str) and v.strip().lower() in ("true", "false", "1", "0", "yes", "no"):
+        return v.strip().lower() in ("true", "1", "yes")
+    if v in (0, 1):
+        return bool(v)
+    raise ValueError(f"snapshot {sid}：usable 必須是 true 或 false：{v!r}")
 
 
 def _box(raw, sid) -> dict:
@@ -156,9 +184,9 @@ def cmd_record(path: str) -> str:
     clean = []
     for r in results:
         sid = int(r["snapshot_id"])
-        usable = bool(r.get("usable", True))
+        usable = _bool(r.get("usable", True), sid)
         hz = []
-        for h in r.get("hazards") or []:
+        for h in (r.get("hazards") or []) if usable else []:
             cat = h.get("category")
             if cat not in CATEGORIES:
                 raise ValueError(f"snapshot {sid}：類別「{cat}」不在清單內 {CATEGORIES}")
@@ -169,15 +197,33 @@ def cmd_record(path: str) -> str:
                        "description": desc, "location": (h.get("location") or "")[:128] or None,
                        "suggestion": (h.get("suggestion") or "").strip() or None,
                        **_box(h.get("box"), sid)})
-        risk = _int(r.get("risk_level", max([h["severity"] for h in hz], default=0)), 0, 3, "risk_level")
-        if hz and risk == 0:
-            risk = max(h["severity"] for h in hz)       # 列了危害卻說無風險：以最高嚴重度為準
-        clean.append((sid, usable, r, hz, risk))
+        risk = None
+        if usable:
+            # 沒給或給 null 都以危害的最高嚴重度為準（get 的預設值擋不住 null）
+            raw = r.get("risk_level")
+            risk = _int(raw if raw is not None else max([h["severity"] for h in hz], default=0),
+                        0, 3, "risk_level")
+            if hz and risk == 0:
+                risk = max(h["severity"] for h in hz)   # 列了危害卻說無風險：以最高嚴重度為準
+        people = r.get("people_count")
+        clean.append((sid, usable, r, hz, risk,
+                      None if people is None else _int(people, 0, 999, "people_count")))
 
     saved = 0
     with SessionLocal() as s:
+        # 同版本重判會覆蓋舊結果；但舊結果若已有項目被現場查核過，覆蓋會讓查核紀錄
+        # 失去對象（資料庫外鍵也會擋），整批退回並說清楚，不寫到一半
+        for sid, *_ in clean:
+            old = (s.query(CctvHazardReview)
+                   .filter_by(snapshot_id=sid, prompt_version=PROMPT_VERSION).first())
+            if old is not None and (s.query(CctvHazardCheck)
+                                    .join(CctvHazardFinding,
+                                          CctvHazardFinding.id == CctvHazardCheck.cctv_finding_id)
+                                    .filter(CctvHazardFinding.review_id == old.id).first()):
+                raise ValueError(f"snapshot {sid} 已有項目經現場查核，不能覆蓋重判；"
+                                 "請從結果 JSON 拿掉這一張再重送")
         ctx_cache = {}
-        for sid, usable, r, hz, risk in clean:
+        for sid, usable, r, hz, risk, people in clean:
             sn = s.get(CctvSnapshot, sid)
             if sn is None:
                 raise ValueError(f"找不到 snapshot {sid}")
@@ -194,9 +240,7 @@ def cmd_record(path: str) -> str:
                 snapshot_id=sid, prompt_version=PROMPT_VERSION, reviewer=reviewer,
                 reviewed_at=datetime.now(), usable=usable,
                 scene=r.get("scene"), work_items=r.get("work_items"),
-                people_count=(None if r.get("people_count") is None
-                              else _int(r["people_count"], 0, 999, "people_count")),
-                risk_level=risk if usable else None,
+                people_count=people, risk_level=risk,
                 work_context=ctx_cache[d], result_json=json.dumps(r, ensure_ascii=False))
             s.add(rv)
             s.flush()
@@ -209,30 +253,32 @@ def cmd_record(path: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# summary／report
+# summary：當天摘要（排程回報用）
 # ---------------------------------------------------------------------------
-def _day_rows(d: date):
+def cmd_summary(d: date) -> str:
+    """與網頁同一規則：每張圖取最新一筆判讀（任何版本）。"""
     lo, hi = _day_range(d)
     with SessionLocal() as s:
         snaps = (s.query(CctvSnapshot)
-                 .filter(CctvSnapshot.site_code == site_code(),
+                 .filter(CctvSnapshot.site_code == snap_site_code(),
                          CctvSnapshot.taken_at >= lo, CctvSnapshot.taken_at < hi)
                  .order_by(CctvSnapshot.taken_at, CctvSnapshot.camera).all())
-        out = []
-        for sn in snaps:
-            rv = (s.query(CctvHazardReview)
-                  .filter_by(snapshot_id=sn.id, prompt_version=PROMPT_VERSION).first())
-            fs = (s.query(CctvHazardFinding).filter_by(review_id=rv.id)
-                  .order_by(CctvHazardFinding.severity.desc()).all()) if rv else []
-            out.append((sn, rv, fs))
-    return out
-
-
-def cmd_summary(d: date) -> str:
-    rows = _day_rows(d)
-    reviewed = [r for r in rows if r[1]]
+        latest = {}
+        if snaps:
+            for rv in (s.query(CctvHazardReview)
+                       .filter(CctvHazardReview.snapshot_id.in_([x.id for x in snaps]))
+                       .order_by(CctvHazardReview.reviewed_at, CctvHazardReview.id)):
+                latest[rv.snapshot_id] = rv
+        fs_by = {}
+        if latest:
+            for f in (s.query(CctvHazardFinding)
+                      .filter(CctvHazardFinding.review_id.in_([r.id for r in latest.values()]))
+                      .order_by(CctvHazardFinding.severity.desc())):
+                fs_by.setdefault(f.review_id, []).append(f)
+        rows = [(sn, latest.get(sn.id), fs_by.get(latest[sn.id].id, []) if sn.id in latest else [])
+                for sn in snaps]
     findings = [f for _, _, fs in rows for f in fs]
-    lines = [f"{d} 監視器截圖 {len(rows)} 張，已判讀 {len(reviewed)} 張，危害 {len(findings)} 項"]
+    lines = [f"{d} 監視器截圖 {len(rows)} 張，已判讀 {len(latest)} 張，危害 {len(findings)} 項"]
     by_cat = {}
     for f in findings:
         by_cat.setdefault(f.category, [0, 0])
@@ -240,75 +286,16 @@ def cmd_summary(d: date) -> str:
         by_cat[f.category][1] = max(by_cat[f.category][1], f.severity)
     for cat, (n, sev) in sorted(by_cat.items(), key=lambda x: (-x[1][1], -x[1][0])):
         lines.append(f"  {cat}：{n} 項（最高 {SEVERITY[sev]}）")
-    high = [(sn, f) for sn, _, fs in rows for f in fs if f.severity >= 3]
-    for sn, f in high:
-        lines.append(f"  [高] {sn.taken_at:%H:%M} {sn.camera} {f.category}：{f.description}")
+    for sn, _, fs in rows:
+        for f in fs:
+            if f.severity >= 3:
+                lines.append(f"  [高] {sn.taken_at:%H:%M} {sn.camera} {f.category}：{f.description}")
     return "\n".join(lines)
-
-
-_CSS = """
-body{font-family:"Noto Sans TC","Microsoft JhengHei",sans-serif;margin:24px;color:#222;background:#fafafa}
-h1{font-size:22px} .meta{color:#666;font-size:13px}
-.card{background:#fff;border:1px solid #ddd;border-radius:8px;margin:16px 0;display:flex;gap:16px;padding:12px}
-.card img{width:520px;max-width:45vw;border-radius:4px;cursor:zoom-in}
-.info{flex:1;font-size:14px;line-height:1.6}
-.r0{border-left:6px solid #9e9e9e}.r1{border-left:6px solid #4caf50}
-.r2{border-left:6px solid #ff9800}.r3{border-left:6px solid #e53935}
-.tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;color:#fff;margin-right:6px}
-.s1{background:#4caf50}.s2{background:#ff9800}.s3{background:#e53935}
-li{margin-bottom:6px} .basis{color:#666;font-size:12px}
-pre{white-space:pre-wrap;background:#f3f3f3;padding:8px;font-size:12px}
-@media(max-width:900px){.card{flex-direction:column}.card img{width:100%;max-width:100%}}
-"""
-
-
-def cmd_report(d: date) -> str:
-    rows = _day_rows(d)
-    out_dir = os.path.join(UPLOAD_DIR, "cctv", site_code(), d.isoformat())
-    os.makedirs(out_dir, exist_ok=True)
-    e = html.escape
-    parts = [f"<!doctype html><meta charset='utf-8'><title>{d} 監視器危害辨識</title>",
-             f"<style>{_CSS}</style>",
-             f"<h1>{d} 監視器危害辨識（{e(site_code())}）</h1>",
-             f"<p class='meta'>初判結果，供安衛人員複核；非缺失紀錄。判讀規則 {PROMPT_VERSION}。</p>",
-             f"<pre>{e(cmd_summary(d))}</pre>",
-             f"<details><summary>當天出工回報</summary><pre>{e(work_context(d))}</pre></details>"]
-    for sn, rv, fs in rows:
-        img = os.path.relpath(os.path.join(UPLOAD_DIR, sn.file_path), out_dir).replace("\\", "/")
-        risk = rv.risk_level if rv and rv.risk_level is not None else 0
-        parts.append(f"<div class='card r{risk if rv else 0}'>")
-        parts.append(f"<a href='{e(img)}' target='_blank'><img src='{e(img)}' loading='lazy'></a>")
-        parts.append("<div class='info'>")
-        label = f"（{e(sn.camera_label)}）" if sn.camera_label else ""
-        parts.append(f"<b>{sn.taken_at:%H:%M:%S}　畫面 {e(sn.camera)}{label}</b><br>")
-        if not rv:
-            parts.append("<i>尚未判讀</i>")
-        elif not rv.usable:
-            parts.append(f"<i>畫面無法判讀：{e(rv.scene or '')}</i>")
-        else:
-            parts.append(f"風險：<b>{RISK.get(risk, '?')}</b>　人數：{rv.people_count if rv.people_count is not None else '?'}<br>")
-            parts.append(f"畫面：{e(rv.scene or '')}<br>推定工項：{e(rv.work_items or '')}")
-            if fs:
-                parts.append("<ul>")
-                for f in fs:
-                    loc = f"〔{e(f.location)}〕" if f.location else ""
-                    sug = f"<br>建議：{e(f.suggestion)}" if f.suggestion else ""
-                    bas = f"<br><span class='basis'>依據：{e(f.basis)}</span>" if f.basis else ""
-                    parts.append(f"<li><span class='tag s{f.severity}'>{SEVERITY[f.severity]}</span>"
-                                 f"<b>{e(f.category)}</b>{loc} {e(f.description)}{sug}{bas}</li>")
-                parts.append("</ul>")
-            else:
-                parts.append("<p>未見明顯危害。</p>")
-        parts.append("</div></div>")
-    path = os.path.join(out_dir, "report.html")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(parts))
-    return path
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["pending", "record", "report", "summary"])
+    ap.add_argument("cmd", choices=["pending", "record", "summary"])
     ap.add_argument("file", nargs="?")
     ap.add_argument("--date", default=date.today().isoformat())
     ap.add_argument("--limit", type=int, default=60)
@@ -321,8 +308,6 @@ def main() -> None:
         if not a.file:
             ap.error("record 需要結果 JSON 檔路徑")
         print(cmd_record(a.file))
-    elif a.cmd == "report":
-        print(cmd_report(d))
     else:
         print(cmd_summary(d))
 

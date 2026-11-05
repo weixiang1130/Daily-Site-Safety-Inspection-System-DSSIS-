@@ -207,7 +207,8 @@ html.board-scale{background:#050506}
 .has-cctv .hz-list.single .hz-measures{gap:.25rem;margin-top:.375rem}
 .has-cctv .hz-list.single .hz-measures li{font-size:.9375rem;line-height:1.4}
 .cctv-stage{flex:1;min-height:0;position:relative;margin:.25rem 1rem .5rem;background:#000;display:grid;place-items:center;overflow:hidden}
-.cctv-stage img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}
+/* 圖貼滿整格再用 contain 等比縮放：用格線自動列高的百分比高度會等於圖片原高，超出的部分被裁掉 */
+.cctv-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
 .cctv-msg{position:absolute;inset:auto 0 0 0;margin:0;padding:.375rem .75rem;font-size:.8125rem;color:#fff;background:rgba(0,0,0,.6)}
 .cctv-msg[hidden]{display:none}
 /* 監視器初判警示：輪播到「畫好框的判讀截圖」時，畫面上緣的說明條 */
@@ -217,6 +218,11 @@ html.board-scale{background:#050506}
 /* 圖下方的說明：危害類別與看到的狀況，最多三行 */
 .cctv-cap{flex:none;margin:0;padding:0 1rem .875rem;font-size:.9375rem;line-height:1.4;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .cctv-cap:empty{display:none}
+/* 監視器格的「待查核／即時」切換 */
+.cctv-mode{display:inline-flex;gap:.25rem;flex-shrink:0}
+.cctv-mode button{cursor:pointer;font:600 .75rem var(--font-ui);color:var(--fg-muted);padding:.2rem .55rem;border:1px solid var(--line,rgba(0,0,0,.2));background:transparent;border-radius:.25rem}
+.cctv-mode button[aria-pressed="true"]{color:#fff;background:var(--fg,#111);border-color:transparent}
+.cctv-alert.live{background:rgba(0,0,0,.65);font-weight:600}
 .cctv-cap .sev{display:inline-block;padding:0 .4rem;border-radius:.25rem;color:#fff;font-size:.8125rem;margin-right:.35rem;vertical-align:1px}
 .cctv-cap .sev.s3{background:#c62828}.cctv-cap .sev.s2{background:#e65100}.cctv-cap .sev.s1{background:#2e7d32}
 .cctv-alert[hidden]{display:none}

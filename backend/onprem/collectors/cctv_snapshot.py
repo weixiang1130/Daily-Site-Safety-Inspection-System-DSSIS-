@@ -1,4 +1,4 @@
-"""監視器隨機截圖——上班時間內隨機時點擷取工作實況，供 AI 危害辨識。
+"""監視器隨機截圖——上班時間內隨機時點擷取工作實況，供危害判讀。
 
 流程（見 docs/監視器危害辨識.md）
 -------------------------------
@@ -7,7 +7,7 @@
    拍得到早中晚，又不會被現場摸清規律。
 2. 時點到了、而且這個時點還沒拍過，就把設定的所有畫面各拍一張，
    存進 uploads/cctv/<工地>/<日期>/，資料庫 cctv_snapshots 記一筆。
-3. 判讀由 backend/tools/cctv_review.py 處理（Claude 桌面版排程每天叫一次）。
+3. 判讀由 backend/tools/cctv_review.py 處理（桌面版排程上班時間每 30 分鐘一次）。
 
 為什麼不直接在時點啟動排程
 --------------------------
@@ -29,7 +29,8 @@ Windows 排程每天換不同時間要每天重新註冊，筆電關機也補不
   CCTV_SNAP_BREAK    午休（不拍），預設 12:00-13:00
   CCTV_SNAP_WEEKDAYS 哪幾天拍（1＝週一…7＝週日），預設 1-6
   CCTV_SNAP_GRACE_MIN 錯過時點的補拍寬限分鐘，預設 40
-  CCTV_SNAP_KEEP_DAYS 截圖保留天數，0＝不刪（預設）
+  CCTV_SNAP_KEEP_DAYS 截圖保留天數，0＝不刪（預設）；有設定時至少保留三年
+                     （1095 天，2026-10-30 檢討會：紀錄保存到工程結束後三年）
 
 手動：python -m collectors.cctv_snapshot --now    立刻拍一輪（slot＝-1）
       python -m collectors.cctv_snapshot --plan   列出今天的時點
@@ -38,7 +39,6 @@ Windows 排程每天換不同時間要每天重新註冊，筆電關機也補不
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import random
 import shutil
@@ -47,11 +47,11 @@ from datetime import date, datetime, time as dtime, timedelta
 from typing import List, Optional, Tuple
 
 from app.cctv import fetch_jpeg, snap_site_code as site_code, snap_sources as sources
-from app.db import BASE_DIR, CctvSnapshot, SessionLocal, init_db
+from app.db import UPLOAD_DIR, CctvSnapshot, SessionLocal, init_db
 from collectors.config import env, load_env, log
 
-UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 SNAP_SUBDIR = "cctv"
+MIN_KEEP_DAYS = 1095            # 三年
 
 
 # ---------------------------------------------------------------------------
@@ -123,9 +123,15 @@ def due_slot(now: datetime) -> Optional[int]:
             CctvSnapshot.taken_at >= datetime.combine(now.date(), dtime.min),
             CctvSnapshot.taken_at < datetime.combine(now.date() + timedelta(days=1), dtime.min),
         ).distinct()}
-    # 只取最近一個到期的：連錯過兩個時點時，一次拍一輪就好，不要連拍兩輪一樣的畫面
+    # 只取最近一個到期的：連錯過兩個時點時，一次拍一輪就好，不要連拍兩輪一樣的畫面。
+    # 由新往舊找，遇到「已拍過」就停——較新的時點拍過了，較舊的就不必再補
+    # （否則下一次執行又會補拍舊時點，十分鐘內連拍兩輪）
     for i in reversed(range(len(slots))):
-        if slots[i] <= now < slots[i] + grace and i not in done:
+        if slots[i] > now:
+            continue
+        if i in done:
+            return None
+        if now < slots[i] + grace:
             return i
     return None
 
@@ -153,15 +159,23 @@ def capture(slot: int, now: Optional[datetime] = None) -> str:
             rel = os.path.join(SNAP_SUBDIR, site, taken.strftime("%Y-%m-%d"),
                                f"{taken:%H%M%S}_{cam}.jpg")
             full = os.path.join(UPLOAD_DIR, rel)
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "wb") as f:
-                f.write(img)
-            with SessionLocal() as s:
-                s.add(CctvSnapshot(
-                    site_code=site, camera=cam, camera_label=src["labels"].get(ch),
-                    slot=slot, taken_at=taken, file_path=rel.replace("\\", "/"),
-                    bytes=len(img), sha256=hashlib.sha256(img).hexdigest()))
-                s.commit()
+            # 一台寫入失敗（例如同一秒重複、欄位過長）只記這一台，其他畫面照拍；
+            # 沒寫進資料庫的檔案刪掉，不留孤兒檔
+            try:
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "wb") as f:
+                    f.write(img)
+                with SessionLocal() as s:
+                    s.add(CctvSnapshot(
+                        site_code=site, camera=cam, camera_label=src["labels"].get(ch),
+                        slot=slot, taken_at=taken, file_path=rel.replace("\\", "/"),
+                        bytes=len(img), sha256=hashlib.sha256(img).hexdigest()))
+                    s.commit()
+            except Exception as e:                      # noqa: BLE001
+                if os.path.exists(full):
+                    os.remove(full)
+                fail.append(f"{cam}：寫入失敗 {type(e).__name__} {str(e)[:80]}")
+                continue
             ok += 1
     msg = f"監視器截圖 時點{slot}：成功 {ok} 張"
     if fail:
@@ -174,6 +188,8 @@ def purge_old(today: date) -> Optional[str]:
     keep = int(env("CCTV_SNAP_KEEP_DAYS") or 0)
     if keep <= 0:
         return None
+    # 截圖是初判與查核（含排除）的唯一證據，設得再短也至少保留三年
+    keep = max(keep, MIN_KEEP_DAYS)
     root = os.path.join(UPLOAD_DIR, SNAP_SUBDIR, site_code())
     if not os.path.isdir(root):
         return None

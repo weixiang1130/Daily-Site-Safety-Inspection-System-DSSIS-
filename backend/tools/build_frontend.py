@@ -32,7 +32,11 @@ ROOT_INDEX = """<!doctype html>
 
 # /api/* 由 Functions 接手（函式自身的 config.path 已宣告），
 # 這裡只處理根路徑導頁與 SPA 式的靜態回退。
-REDIRECTS = "/  /static/index.html  302\n"
+# 已刪除頁面的舊網址轉到現行頁（工地電腦的書籤、開機首頁不能變成 404）。
+# Netlify 轉址會原樣帶上查詢參數（含看板的 ?k=）。與地端 main.py 的 RETIRED_PAGES 一致。
+REDIRECTS = ("/  /static/index.html  302\n"
+             "/static/dashboard-detail.html  /static/dashboard.html  301\n"
+             "/static/cctv-live.html  /static/cctv-grid.html  301\n")
 
 # 不上雲端的頁面。
 #

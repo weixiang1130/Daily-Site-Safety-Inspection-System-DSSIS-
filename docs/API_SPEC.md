@@ -133,12 +133,13 @@ GET /api/v1/device/latest?site_code=SITE-A&device_type=access&limit=50
 ```
 
 ```
-GET /api/dashboard?days=30[&site_id=<id>]
+GET /api/findings/summary             今日新增／未結案／逾期
+GET /api/findings/analytics?days=30   災害類別分布、廠商缺失排行、近 14 日趨勢（地端）
+GET /api/board-data/<工地 id>         工地看板整頁資料（環境、出工、危害、缺失統計…）
 ```
 
-`/api/dashboard` 回傳戰情室所需的全部彙總資料（KPI、災害類別分布、
-廠商缺失排行、逾期清單、趨勢、各工地紅黃綠燈）。
-**儀表板廠商只需讀這一支 API 即可，不需要接觸原始資料庫。**
+舊戰情室的彙總端點 `/api/dashboard` 已於 2026-11-05 移除（舊戰情室頁面退役），
+改用上面三支。
 
 ---
 

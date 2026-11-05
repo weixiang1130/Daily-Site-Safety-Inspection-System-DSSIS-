@@ -5,9 +5,9 @@
     --------------
     整套系統唯一需要「自己跑程式」的機器。它必須同時滿足兩件事：
 
-      * **在公司內網**——FinOps 資料庫與 NAS 列控表只有內網拿得到
-      * **連得到網際網路**——填報站、人臉裝置、氣象站平台都在外網，
-        而且要把儀表板快照推到雲端給工地看板
+      * **在公司內網**——NAS 列控表與門禁資料庫只有內網拿得到
+      * **連得到網際網路**——填報站（表單同步）、人臉裝置、氣象站平台
+        都在外網
 
     工地辦公室的電腦兩件都不符合（連不到內網、什麼都不能裝），
     因此工地是用瀏覽器看雲端看板，不跑任何程式。見 docs/地端戰情室.md。
@@ -123,11 +123,11 @@ $envFile = Join-Path $Root '.env.onprem'
 if (Test-Path $envFile) {
     Say-Ok '.env.onprem 存在'
     $envText = Get-Content $envFile -Raw
-    # 少了這兩個，工地看板就不會更新——而牆上不會顯示任何錯誤，
-    # 只會停在最後一次成功的快照，很難察覺
+    # 少了這兩個，表單同步抓不到雲端填報的單——內網看不到新缺失，
+    # 而排程本身照樣「執行成功」，只有日誌看得到原因，很難察覺
     foreach ($k in 'CLOUD_API_URL', 'CLOUD_SYNC_TOKEN') {
         if ($envText -notmatch "(?m)^\s*$k\s*=\s*\S") {
-            Say-Warn " $k 未設定，工地看板不會收到快照"
+            Say-Warn " $k 未設定，表單同步不會進來"
         }
     }
 } else {
@@ -179,20 +179,7 @@ if ($CheckOnly) {
         (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME")
     Register-SafetyOpsTask 'SafetyOps-Weather'   'run_weather.cmd'        (& $every 15)
     Register-SafetyOpsTask 'SafetyOps-Face'      'run_face.cmd'           (& $every 5)
-    # 雲端看板是備援（正規做法是工地檢視器直連資料庫），只在明確開啟時排程
     $envText2 = if (Test-Path $envFile) { Get-Content $envFile -Raw } else { '' }
-    if ($envText2 -match '(?m)^\s*WALL_ENABLED\s*=\s*true') {
-        # 每 2 小時（2026-09-29 由 5 分鐘放寬：雲端看板是備援，實際使用率低）
-        Register-SafetyOpsTask 'SafetyOps-Wallboard' 'run_push_wallboard.cmd' (& $every 120)
-    } else {
-        Say-Warn ' WALL_ENABLED 未開啟，略過雲端看板排程（備援用，見 docs/工地檢視器.md）'
-        # 之前開過又關掉的話，舊排程要清掉——留著每 5 分鐘空轉一次，
-        # 而且哪天推送程式的執行期檢查被改掉，它就默默重新開始外推
-        if (Get-ScheduledTask -TaskName 'SafetyOps-Wallboard' -ErrorAction SilentlyContinue) {
-            Unregister-ScheduledTask -TaskName 'SafetyOps-Wallboard' -Confirm:$false
-            Say-Warn ' 已移除先前註冊的 SafetyOps-Wallboard 排程'
-        }
-    }
     Register-SafetyOpsTask 'SafetyOps-Access'    'run_access.cmd'         (& $every 30)
     # 工地看板的資料來源：出工回報（LINE 群組經試算表）與職安署新知
     Register-SafetyOpsTask 'SafetyOps-Worklog'   'run_worklog.cmd'        (& $every 15)
@@ -218,9 +205,15 @@ if ($CheckOnly) {
             Say-Warn " 已移除舊排程 $old（改為每日 10:00 一次）"
         }
     }
-    # 月結資料，一天一次已經過於頻繁，但成本極低且能自動補上改期的月結
-    Register-SafetyOpsTask 'SafetyOps-Finops'    'run_finops.cmd' `
-        (New-ScheduledTaskTrigger -Daily -At '06:30')
+    # 2026-11-05 退役的排程：快照推送備援（雲端看板改由 GitHub Actions 供資料）
+    # 與 FinOps 進度（舊戰情室獨有的內容，已不顯示）。目標 cmd 已刪除，
+    # 舊主機上留著的話每次觸發都靜默失敗，順手清掉
+    foreach ($old in 'SafetyOps-Wallboard', 'SafetyOps-Finops') {
+        if (Get-ScheduledTask -TaskName $old -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName $old -Confirm:$false
+            Say-Warn " 已移除退役排程 $old"
+        }
+    }
 }
 
 # --- 7. 防火牆 -------------------------------------------------------------
@@ -264,14 +257,15 @@ Write-Host @"
     http://$ip`:$Port/static/dashboard.html
   缺失分析在首頁 /static/home.html，監視器在 /static/cctv-hazards.html
 
-工地電腦看的是雲端看板，網址不同（見 docs/地端戰情室.md）：
+工地電腦看的是雲端看板，網址不同（資料由 GitHub Actions 供應，
+與這台主機無關，見 docs/工地看板雲端排程.md）：
     https://<你的站台>/static/dashboard.html?k=<WALL_TOKEN>
 
 還要做的事：
  1. 登出再登入一次，SafetyOps-Server 才會啟動（它掛在登入觸發）
- 2. 電源設定改成「永不睡眠」，否則半夜資料會斷、工地看板會停在舊快照
- 3. 確認雲端已設好 WALL_TOKEN，否則看板一律回 503
- 4. 首次啟用先手動跑一次確認：
+ 2. 電源設定改成「永不睡眠」，否則半夜收集程式會斷、內網看板資料會停住
+ 3. 確認雲端已設好 WALL_TOKEN，否則工地的 ?k= 網址無法免登入（回 401）
+ 4. 首次啟用先手動跑一次表單同步確認：
       cd backend\onprem
-      python -m collectors.push_wallboard
+      python -m collectors.sync_forms
 "@

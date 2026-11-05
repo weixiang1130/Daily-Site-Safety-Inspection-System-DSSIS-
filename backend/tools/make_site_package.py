@@ -13,9 +13,9 @@
     不用找 IT 開防火牆。
   * **自己抓資料**：包內含收集程式，跑在工地就近抓——表單同步（雲端
     填報站）、環境數據（氣象站平台）、在場人數（人臉裝置）全在外網。
-  * **列控表工項打包時烤入**：改版時寄一個小檔到工地，點「更新工項.cmd」。
-  * **進度顯示「預定進度」**：依列控表工期推算，前端明確標示、不與
-    實際進度混用（工地版不碰 FinOps，沒有實際值）。
+  * **列控表工項打包時烤入**：看板「今日作業危害」依它推當天的作業危害；
+    改版時寄一個小檔到工地，點「更新工項.cmd」。
+  * **沒有監視器**：工地檢視器不連 NVR，看板走無監視器版面。
 
 包的內容是本 repo 的縮小版（backend/onprem ＋ frontend），程式碼只有
 一份——修 bug 改一處、重新打包即可。
@@ -53,9 +53,9 @@ from app.envfile import parse_env  # noqa: E402——與伺服器共用同一份
 # 靜默啟動失敗（Register-ScheduledTask 不驗證目標存在）。
 LAUNCH_CMD = "啟動儀表板.cmd"
 
-# 檢視器會用到的收集程式。刻意不整包複製 collectors/：finops.py 與
-# access.py 需要公司內網與 pyodbc（包內沒裝驅動），放進去只會讓人
-# 誤跑然後對著 ModuleNotFoundError 檢討半天。
+# 檢視器會用到的收集程式。刻意不整包複製 collectors/：access.py 需要
+# 公司內網與 pyodbc（包內沒裝驅動）、cctv_snapshot.py 要連工地 NVR，
+# 放進去只會讓人誤跑然後對著 ModuleNotFoundError 檢討半天。
 # site_runner 模組層 import 的每一支都要在這裡：漏一支，包出去的檢視器
 # 會在啟動時 ImportError、連網頁伺服器都起不來（啟動 cmd 還會每 10 秒
 # 重啟進入無聲的崩潰迴圈）
@@ -70,7 +70,8 @@ EMBED_URL = (f"https://www.python.org/ftp/python/{PY_VER}/"
              f"python-{PY_VER}-embed-amd64.zip")
 
 # 從本機 .env.onprem 代填進包的設定——只搬工地抓資料要用的，
-# 公司資料庫的帳密（FINOPS_*、ACCESS_*）與 SECRET_KEY 一律不搬。
+# 公司資料庫的帳密（ACCESS_*）、監視器帳密（CAM_*、CCTV_*）與
+# SECRET_KEY 一律不搬——檢視器沒有監視器功能，帶著帳密只是多一份外流風險。
 FILL_KEYS = (
     "CLOUD_API_URL", "CLOUD_SYNC_TOKEN", "SYNC_INTERVAL",
     "WORKLOG_SHEET_URL", "WORKLOG_INTERVAL", "OSHA_NEWS_INTERVAL",
@@ -79,7 +80,6 @@ FILL_KEYS = (
     "FACE_URL", "FACE_SITE_MAP", "FACE_INTERVAL",
     "BRAND_NAME", "BRAND_SHORT_NAME", "BRAND_NAME_EN", "BRAND_GROUP",
     "SYSTEM_NAME", "WAR_ROOM_NAME", "PRIMARY_SITE_CODE", "BUILDING_LABELS",
-    "CAM_URL", "CAM_USER", "CAM_PASS", "CAM_CHANNELS",
 )
 
 # cmd 檔內容一律純 ASCII：批次解析器對檔案編碼與 chcp 的互動是雷區
@@ -191,9 +191,6 @@ README_TXT = """\
 ------------
 確認這台電腦連得上網路。黑色視窗可以縮到最小，但不要關閉——
 關閉等於關掉儀表板（用開機自動啟動就沒有這個視窗）。
-
-畫面上的「預定進度」是依列控表工期推算的計畫值，
-不是實際施工進度，僅供對照今日應進行的工項。
 """
 
 
@@ -306,7 +303,7 @@ def main() -> None:
 
     # --- 4. 烤入工地主檔與列控表工項 -------------------------------------
     # SQLite 預設路徑＝backend/onprem/safety.db（db.py 的 _sqlite_url）。
-    # 不烤的話「今日重點工項」在工地會永遠空白——列控表只在公司拿得到。
+    # 不烤的話看板「今日作業危害」在工地推不出工項危害——列控表只在公司拿得到。
     baked = os.path.join(pkg, "backend", "onprem", "safety.db")
     log("烤入工地主檔與列控表工項")
     r = subprocess.run(

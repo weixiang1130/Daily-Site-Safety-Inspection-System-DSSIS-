@@ -56,14 +56,16 @@
   white-space: nowrap;
 }
 
+/* 頁面容器預設寬版（2026-11-05 起）：各頁曾逐頁加 .wide，新頁照慣例寫 .wrap 又退回
+   窄版。現在預設就寬；.wide 保留相容，.full 是撐滿整個畫面（監視器頁）。 */
 .wrap {
   position: relative;
   z-index: 1;
-  max-width: 900px;
+  max-width: 1640px;
   margin: 0 auto;
   padding: var(--sp-6) var(--sp-5) var(--sp-9);
 }
-.wrap.wide { max-width: 1640px; }
+.wrap.full { max-width: none; padding-left: clamp(16px, 2.5vw, 40px); padding-right: clamp(16px, 2.5vw, 40px); }
 
 /* 頁面標題區：大留白、左對齊 */
 .page-head { margin-bottom: var(--sp-6); }
@@ -486,8 +488,8 @@ td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 /* ---------------------------------------------------------------------------
    共用元件：卡片式面板與 KPI 數字
    ---------------------------------------------------------------------------
-   這幾條被 home.html 使用（今日作業頁的「缺失概況」）。戰情室改版時整段
-   .theme-dark 區塊被換掉，連帶把這些非戰情室專用的規則一起刪掉，導致首頁
+   這幾條被 home.html 使用（今日作業頁的「缺失概況」）。舊戰情室改版時整段
+   深色主題區塊被換掉，連帶把這些非戰情室專用的規則一起刪掉，導致首頁
    的 KPI 變成沒有卡片、沒有顏色分級的裸文字。放在共用區、不要再併進任何
    單一頁面的區塊裡。
    --------------------------------------------------------------------------- */

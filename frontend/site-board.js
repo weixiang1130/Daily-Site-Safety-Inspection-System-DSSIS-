@@ -72,12 +72,15 @@ let lastTickerSig = null;     // 跑馬燈內容指紋：沒變就不重建（�
 let cycleSig = null;          // 作業循環時程指紋：沒變就不重畫時間軸
 let wfPer = 6;                // 出工每頁列數；畫完被裁切會自動縮（renderWorkforce）
 let lastWfSig = '';           // 上次出工資料的指紋；資料變了才把列數放回上限
-let CCTV_ALERTS = null;       // 監視器初判（地端 /api/cctv-hazards/alerts：待查核＋各畫面最新判讀）；沒有這支端點時為 null
+let CCTV_ON = false;          // 這一側有監視器初判（地端且設定了隨機截圖：branding.cctv_hazards）
+let CCTV_ALERTS = null;       // /api/cctv-hazards/alerts 的最近一次成功結果（待查核＋各畫面最新判讀）
+let CCTV_ERR = '';            // 最近一次讀取失敗的原因；成功就清空
+let CCTV_MODE = null;         // 看板上臨時切換的顯示方式；null＝依看板管理的設定（board.cctv_mode）
 let BUILDING_ORDER = [];      // 出工一覽表分棟顯示的棟別順序（依 branding）
 let pollTimer = null;
 // 雲端模式：站台是唯讀看板（branding.wallboard=true）時，board-data 合併
 // GitHub 排程推上來的外部區塊與雲端快取，而非即時查詢。此時是「固定視圖」——
-// 主場站、隱藏工地下拉，比照舊戰情室的看板模式。
+// 主場站、隱藏工地下拉。
 let WALL = false, WALL_KEY = '', POLL = POLL_MS;
 
 // ---------------------------------------------------------------------------
@@ -88,6 +91,9 @@ let WALL = false, WALL_KEY = '', POLL = POLL_MS;
   const brand = (await renderBrandLite()) || {};
   BUILDING_ORDER = buildingList(brand);
   WALL = !!brand.wallboard;
+  // 只看伺服器宣告的能力，不靠「打到 404 就當沒有」：沒設定截圖的主機與工地檢視器
+  // 一樣有這支路由，只是回空清單
+  CCTV_ON = !WALL && !!brand.cctv_hazards;
   // 雲端 15 分鐘（資料最快 30 分鐘更新一次，輪詢再勤也是對同一份快照付費；
   // 失更門檻 180 分容得下這個輪詢間隔）、地端 1 分鐘
   POLL = WALL ? 900000 : POLL_MS;
@@ -158,24 +164,36 @@ let WALL = false, WALL_KEY = '', POLL = POLL_MS;
 // 監視器初判（地端 /api/cctv-hazards/alerts）。
 // 看板是常駐的、監視器是輔助：這一格不播即時畫面，直接放「疑似有缺失、待現場
 // 查核」的判讀截圖（框與編號由伺服器畫在圖上），逐項輪播；沒有待查核時輪播各畫面
-// 最新一張判讀，牆上仍看得到最近一次判讀的狀況。即時畫面在監視器頁。
-// 雲端沒有這支端點、未設定隨機截圖時整格隱藏，危害與環境各撐 3 欄。
+// 最新一張判讀，牆上仍看得到最近一次判讀的狀況。
+// 切到「即時」則輪播各監視畫面現在的狀況（定時取像，不是串流），附該畫面最新一次判讀，
+// 給想直接看現場的長官用；預設顯示哪一種由看板管理設定。
+// 沒有這項功能（雲端、未設定隨機截圖）時整格隱藏，危害與環境各撐 3 欄。
 // ---------------------------------------------------------------------------
 const CCTV_MS = 15000;
 let cctvIdx = 0, cctvKey = '';
 function initCctv(brand) {
   const panel = document.getElementById('cctvPanel');
   if (!panel) return;
-  const on = !WALL && !!brand.cctv_hazards;
+  const on = CCTV_ON;
   document.body.classList.toggle('no-cctv', !on);
   document.body.classList.toggle('has-cctv', on);   // 危害、環境變窄，字級收小
   panel.hidden = !on;
   if (!on) return;
   hzLayout = null;                                  // 危害卡變窄，重新分頁
   if (DATA) renderHazards();
+  panel.querySelectorAll('.cctv-mode button').forEach(b => b.addEventListener('click', () => {
+    CCTV_MODE = b.dataset.mode;
+    cctvIdx = 0;
+    cctvKey = '';
+    renderCctv();
+  }));
   renderCctv();
   setInterval(() => { cctvIdx++; renderCctv(); }, CCTV_MS);
 }
+
+const cctvMode = () => CCTV_MODE || (DATA && DATA.board && DATA.board.cctv_mode) || 'alerts';
+/** 截圖不是今天拍的就把日期也寫出來（待查核會保留到看清楚的下一張為止，可能跨日） */
+const cctvWhen = x => (x.taken_date && x.taken_date !== today() ? x.taken_date.slice(5) + ' ' : '') + x.taken_at;
 
 /** onlyIfChanged＝輪詢後呼叫：清單沒變就不動（否則每分鐘都會把圖重載一次） */
 function renderCctv(onlyIfChanged) {
@@ -183,7 +201,16 @@ function renderCctv(onlyIfChanged) {
   const bar = document.getElementById('cctvAlert'), cap = document.getElementById('cctvCap');
   const meta = document.getElementById('cctvMeta');
   if (!img || document.getElementById('cctvPanel').hidden) return;
-  if (!CCTV_ALERTS) { msg.textContent = '判讀資料載入中…'; msg.hidden = false; return; }
+  const mode = cctvMode();
+  document.querySelectorAll('#cctvPanel .cctv-mode button').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  document.getElementById('cctvTitle').textContent = mode === 'live' ? '現場即時' : '監視器初判';
+  if (mode === 'live') { renderCctvLive(onlyIfChanged); return; }
+  if (!CCTV_ALERTS) {
+    msg.textContent = CCTV_ERR ? `監視器初判暫時讀不到（${CCTV_ERR}），自動重試中` : '判讀資料載入中…';
+    msg.hidden = false;
+    return;
+  }
   const pending = CCTV_ALERTS.items || [];
   const list = pending.length ? pending : (CCTV_ALERTS.cameras || []);
   const key = (pending.length ? 'p' : 'c') + list.map(x => x.id || x.snapshot_id).join(',');
@@ -197,20 +224,23 @@ function renderCctv(onlyIfChanged) {
   const i = cctvIdx % list.length;
   const x = list[i];
   const pos = list.length > 1 ? `・${i + 1}／${list.length}` : '';
+  // 畫面寬約 600～900px，960 寬的圖就夠清楚（1600 寬約 400KB，960 寬約 120KB）
+  const url = `/api/cctv-hazards/annotated/${x.snapshot_id}?${pending.length ? 'f=' + x.id + '&' : ''}sev=1&w=960`;
+  const same = img.getAttribute('src') === url;      // 只有一項時不必每 15 秒重載同一張（也不閃）
   const next = new Image();
   next.onload = () => {
-    img.src = next.src;
+    if (!same) img.src = next.src;
     msg.hidden = true;
     if (pending.length) {
       bar.className = 'cctv-alert r' + x.severity;
-      bar.textContent = `待查核${pos}・${x.taken_at} ${x.label || x.camera}`;
-      cap.innerHTML = `<b class="sev s${x.severity}">${x.severity >= 3 ? '高' : '中'}</b><b>${esc(x.category)}</b>`
+      bar.textContent = `待查核${pos}・${cctvWhen(x)} ${x.label || x.camera}`;
+      cap.innerHTML = `<b class="sev s${x.severity}">${esc(x.severity_label)}</b><b>${esc(x.category)}</b>`
         + (x.location ? `〔${esc(x.location)}〕` : '') + esc(x.description);
       meta.textContent = `待查核 ${pending.length} 項・請到現場確認`;
     } else {
       const r = x.risk_level ?? 0;
       bar.className = 'cctv-alert r' + r;
-      bar.textContent = `最新判讀${pos}・${x.taken_at} ${x.label || x.camera}`;
+      bar.textContent = `最新判讀${pos}・${cctvWhen(x)} ${x.label || x.camera}`;
       const fs = x.findings || [];
       cap.innerHTML = x.usable === false ? '畫面無法判讀'
         : fs.length ? fs.slice(0, 2).map(f =>
@@ -219,12 +249,55 @@ function renderCctv(onlyIfChanged) {
       meta.textContent = '今日無待查核';
     }
     bar.hidden = false;
+    if (!same && !reduceMotion() && img.animate) {
+      img.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 400, easing: EASE_OUT });
+    }
+  };
+  next.onerror = () => { msg.textContent = '這張判讀截圖暫時讀不到（可能已依保留期限刪除）'; msg.hidden = false; };
+  next.src = url;
+}
+
+/** 即時畫面：各監視畫面輪播現在的狀況，附該畫面最新一次判讀（標出判讀時間，免得被當成現在）。
+    輪詢觸發的重畫（onlyIfChanged）不換畫面，只有 15 秒的輪播才換下一個。 */
+function renderCctvLive(onlyIfChanged) {
+  const img = document.getElementById('cctvImg'), msg = document.getElementById('cctvMsg');
+  const bar = document.getElementById('cctvAlert'), cap = document.getElementById('cctvCap');
+  const meta = document.getElementById('cctvMeta');
+  const cams = (CCTV_ALERTS && CCTV_ALERTS.cameras) || [];
+  const pending = (CCTV_ALERTS && CCTV_ALERTS.items) || [];
+  const key = 'live' + cams.map(c => c.camera).join(',');
+  if (onlyIfChanged && key === cctvKey) return;
+  if (key !== cctvKey) { cctvKey = key; cctvIdx = 0; }
+  if (!cams.length) {
+    bar.hidden = true; cap.textContent = ''; img.removeAttribute('src');
+    msg.textContent = CCTV_ERR ? `監視器暫時讀不到（${CCTV_ERR}）` : '監視畫面載入中…';
+    msg.hidden = false; meta.textContent = '';
+    return;
+  }
+  const i = cctvIdx % cams.length;
+  const c = cams[i];
+  const next = new Image();
+  next.onload = () => {
+    img.src = next.src;
+    msg.hidden = true;
+    bar.className = 'cctv-alert live';
+    bar.textContent = `即時・${c.label || c.camera}・${new Date().toTimeString().slice(0, 5)}`;
+    bar.hidden = false;
+    const fs = c.findings || [];
+    cap.innerHTML = `最新判讀 ${esc(cctvWhen(c))}：` + (c.usable === false ? '畫面無法判讀'
+      : fs.length ? fs.slice(0, 2).map(f =>
+          `<b class="sev s${f.severity}">${esc(f.severity_label)}</b>${esc(f.category)}`).join('　')
+      : '未見明顯危害');
+    meta.textContent = `${i + 1}／${cams.length}` + (pending.length ? `・待查核 ${pending.length} 項` : '');
     if (!reduceMotion() && img.animate) {
       img.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 400, easing: EASE_OUT });
     }
   };
-  next.onerror = () => { msg.textContent = '截圖檔已不存在'; msg.hidden = false; };
-  next.src = `/api/cctv-hazards/annotated/${x.snapshot_id}?${pending.length ? 'f=' + x.id + '&' : ''}t=${encodeURIComponent(x.taken_at)}`;
+  next.onerror = () => {
+    msg.textContent = `${c.label || c.camera} 暫時無法取得畫面`;
+    msg.hidden = false;
+  };
+  next.src = `/api/cctv/live/${encodeURIComponent(c.camera)}?t=${Date.now()}`;
 }
 
 /**
@@ -442,8 +515,10 @@ function renderCycle(now) {
 // ---------------------------------------------------------------------------
 async function load() {
   if (SITE_ID == null) return;
-  // 雲端看板讀快照，內容含缺失／廠商／聯絡電話，比照 wallboard 以 ?k=
-  // 權杖驗證（大螢幕無登入）；已登入者不必帶，用 session 即可
+  // 監視器初判與看板資料同時發：它慢或失敗都不該拖住環境、出工等其他區塊
+  const cctvP = loadCctvAlerts();
+  // 雲端看板的資料含缺失／廠商／聯絡電話，以 ?k= 權杖驗證（大螢幕無登入）；
+  // 已登入者不必帶，用 session 即可
   const q = WALL && WALL_KEY ? '?k=' + encodeURIComponent(WALL_KEY) : '';
   let d;
   try {
@@ -479,8 +554,6 @@ async function load() {
   setStatus(d.generated_at ? '' : '尚未收到外部資料（氣象／出工）', !d.generated_at);
   document.getElementById('clockText').title = d.generated_at
     ? `資料更新於 ${d.generated_at.replace('T', ' ')}` + (WALL ? '（上午每 30 分、下午每小時更新）' : '') : '';
-  await loadCctvAlerts();
-  renderCctv(true);
   renderTicker();
   renderContacts();
   renderRecords();
@@ -488,18 +561,35 @@ async function load() {
   renderWorkforce();
   renderGate();
   renderHazards();
+  cctvP.then(changed => {
+    if (!changed || !DATA) return;
+    renderCctv(true);
+    renderFindings();
+    renderTicker();
+  });
 }
 
 /**
- * 監視器初判警示：每個畫面最新一張判讀上、嚴重度「中」以上的危害。
- * 只有地端有這支端點；雲端看板、工地檢視器打到 404 就當作沒有警示，不顯示任何錯誤。
+ * 監視器初判：待查核（嚴重度「中」以上）＋各畫面最新判讀。回傳是否有更新畫面的必要。
+ * 失敗時保留上一次的結果並記下原因——不能清空：一次逾時就讓待查核的高風險項目
+ * 從牆上消失、統計格跟著重排，下一分鐘又長回來。
  */
 async function loadCctvAlerts() {
-  if (WALL || !SITE_ID) { CCTV_ALERTS = null; return; }
+  if (!CCTV_ON || !SITE_ID) { CCTV_ALERTS = null; return false; }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
   try {
-    const r = await fetch(`/api/cctv-hazards/alerts?site_id=${SITE_ID}&sev=2`, { credentials: 'same-origin' });
-    CCTV_ALERTS = r.ok ? await r.json() : null;
-  } catch (e) { CCTV_ALERTS = null; }
+    const r = await fetch(`/api/cctv-hazards/alerts?site_id=${SITE_ID}&sev=2`,
+                          { credentials: 'same-origin', signal: ctl.signal });
+    if (!r.ok) throw new Error(r.status === 500 ? '伺服器錯誤，請檢查監視器設定' : 'HTTP ' + r.status);
+    CCTV_ALERTS = await r.json();
+    CCTV_ERR = '';
+  } catch (e) {
+    CCTV_ERR = e.name === 'AbortError' ? '逾時' : e.message;
+  } finally {
+    clearTimeout(timer);
+  }
+  return true;
 }
 
 /** 門禁在場人數（地端：人臉辨識／門禁資料庫，一小時內最新一筆）。沒有讀數就整格隱藏 */
@@ -552,7 +642,7 @@ function noticeItems() {
   for (const a of (CCTV_ALERTS && CCTV_ALERTS.items) || []) {
     if (a.severity < 3) continue;
     list.push({ tag: '監視器', cls: 'bad',
-      title: `${a.taken_at} ${a.label || a.camera}・${a.category}`,
+      title: `${cctvWhen(a)} ${a.label || a.camera}・${a.category}`,
       body: `初判：${a.description}` });
   }
   for (const n of DATA.board.config.announcements || []) {
@@ -600,7 +690,7 @@ function renderFindings() {
   // 所以另起一格、不併進缺失數字。提示寫出最急的一項，長官一眼知道是什麼
   const tiles = [...FINDING_TILES];
   const vals = { ...s };
-  if (CCTV_ALERTS) {
+  if (CCTV_ON && CCTV_ALERTS) {
     const items = CCTV_ALERTS.items || [];
     const top = items[0];
     tiles.push(['cctv_pending', '監視器待查核', top && top.severity >= 3 ? 'bad' : 'warn',

@@ -1,5 +1,8 @@
 """工地自行維護的看板設定；雲端為已連線檢視器的唯一設定來源。"""
 import json
+
+# 看板「監視器初判」格開機後的預設：alerts＝待查核的判讀截圖、live＝監視畫面即時輪播
+CCTV_MODES = ("alerts", "live")
 import re
 from datetime import date
 from urllib.parse import urlparse
@@ -92,4 +95,5 @@ def board_payload(site):
     config.setdefault("announcements", [])
     config.setdefault("safety", {"start_date": "", "base_days": ""})
     return {"site_id": site.id, "site_code": site.code, "site_name": site.name,
-            "revision": site.board_revision or 0, "config": config}
+            "revision": site.board_revision or 0, "config": config,
+            "cctv_mode": site.board_cctv_mode or "alerts"}

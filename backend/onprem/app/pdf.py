@@ -358,23 +358,33 @@ def build_cctv_check_pdf(ctx: dict) -> bytes:
             f"{o['no']}. {e(o['category'])}（{o['severity_label']}）{e(o['description'])}"
             for o in ctx["others"]), body))
 
-    # 二、現場查核（手寫）
-    box = "□"
+    # 二、現場查核（手寫）。已在系統查核過的帶出結果與缺失單號，不必再手抄
+    box, yes = "□", "■"
     line = "＿＿＿＿＿＿＿＿＿＿"
+    chk = ctx.get("check") or {}
+    confirmed, dismissed = chk.get("status") == "confirmed", chk.get("status") == "dismissed"
+    when = (chk.get("checked_at") or "").replace("T", " ")
+    check_time = (f"{e(when)}（系統紀錄，查核人：{e(chk.get('checker_name') or '')}）" if chk
+                  else "＿＿＿年＿＿月＿＿日　＿＿時＿＿分")
+    result = (f"{yes if confirmed else box} 屬實　　{box} 部分屬實　　"
+              f"{yes if dismissed else box} 現場已排除／不成立"
+              + (f"（說明：{e(chk.get('note') or '')}）" if dismissed and chk.get("note")
+                 else f"（說明：{line}{line}）"))
+    issued = (f"{box} 否　　{yes} 是（缺失單號：{e(chk.get('finding_no') or '')}）" if confirmed
+              else f"{yes if dismissed else box} 否　　{box} 是（缺失單號：{line}）")
     check = [
         [Paragraph("<b>查核時間</b>", cell),
-         Paragraph("＿＿＿年＿＿月＿＿日　＿＿時＿＿分", cell),
+         Paragraph(check_time, cell),
          Paragraph("<b>查核地點</b>", cell), Paragraph("", cell)],
         [Paragraph("<b>查核結果</b>", cell),
-         Paragraph(f"{box} 屬實　　{box} 部分屬實　　{box} 現場已排除／不成立"
-                   f"（說明：{line}{line}）", cell), "", ""],
+         Paragraph(result, cell), "", ""],
         [Paragraph("<b>責任廠商</b>", cell), Paragraph("", cell),
          Paragraph("<b>責任人</b>", cell), Paragraph("", cell)],
         [Paragraph("<b>處置方式</b><br/>（可複選）", cell),
          Paragraph(f"{box} 立即改善　　{box} 限期改善（＿＿月＿＿日前）　　"
                    f"{box} 代工　　{box} 扣款", cell), "", ""],
         [Paragraph("<b>是否開立缺失</b>", cell),
-         Paragraph(f"{box} 否　　{box} 是（缺失單號：{line}）", cell), "", ""],
+         Paragraph(issued, cell), "", ""],
         [Paragraph("<b>改善情形</b>", cell), Paragraph("", cell), "", ""],
         [Paragraph("<b>改善後照片</b>", cell),
          Paragraph("（黏貼或另附；照片上傳不等於改善完成，須經安衛人員覆驗）", sub_style), "", ""],

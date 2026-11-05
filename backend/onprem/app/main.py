@@ -13,11 +13,11 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import (FileResponse, JSONResponse, RedirectResponse,
-                               Response)
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 # 必須在下面任何 os.environ.get() 之前載入，否則設定檔填了也不會生效
@@ -27,23 +27,23 @@ load_env()
 
 from .auth import SECRET_KEY, authenticate, current_user  # noqa: E402
 from .hazard import (LEVEL_LABEL, level_of, station_level,  # noqa: E402
-                     heat_index_c, thresholds_payload)
+                     heat_index_c)
 from .heat_guidance import heat_guidance
 from .noise_guidance import noise_guidance, period_alarms
 from .work_hazards import guide_of, hazards_of
 from . import cctv, cctv_hazards
 from .db import (
+    UPLOAD_DIR,
     BASE_DIR, CctvSnapshot, Coordination, CoordinationAttendee, DeviceReading, Finding, FormItem,
     FormTemplate, Inspection, InspectionResult, NewsItem, PlannedTask, SessionLocal,
     Signature, Site, User,
     Vendor, WorkLog, db_info, init_db,
 )
 from .pdf import build_cctv_check_pdf, build_coordination_pdf, build_inspection_pdf
-from .site_board import board_payload, validate_config
+from .site_board import CCTV_MODES, board_payload, validate_config
 
 NOT_SUBMITTED = ("draft", "signing", "void")
 
-UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 PHOTO_DIR = os.path.join(UPLOAD_DIR, "photos")
 SIG_DIR = os.path.join(UPLOAD_DIR, "signatures")
 for d in (PHOTO_DIR, SIG_DIR):
@@ -70,8 +70,8 @@ def _env_pairs(name: str) -> dict:
 INGEST_TOKENS = _env_pairs("INGEST_TOKENS")
 
 # site_code → 棟別標籤（如 BD04:辦公棟,BD05:住宅棟）。
-# 主場站的兩張建照各自匯入列控表（site_code 不同），牆上的重點工項與
-# 進度卡片用這個對應顯示棟別。env 只在啟動時載入（load_env），
+# 主場站的兩張建照各自匯入列控表（site_code 不同），看板「今日作業危害」
+# 與出工分棟用這個對應顯示棟別。env 只在啟動時載入（load_env），
 # 因此在模組層解析一次即可，不必每個請求重算。
 BUILDING_LABELS = _env_pairs("BUILDING_LABELS")
 
@@ -93,11 +93,14 @@ BRANDING = {
     "buildings": list(dict.fromkeys(BUILDING_LABELS.values())),
     # 戰情室就跑在這裡，首頁要顯示入口。
     "war_room": True,
-    # 這一側有即時的 /api/dashboard，前端走即時查詢而不是讀快照。
-    # 雲端那側為 True（只有地端推上去的快照可讀）。
+    # 看板模式（讀雲端快照）只在雲端；地端看板走即時查詢。
     "wallboard": False,
     # 監視器危害主畫面（app/cctv_hazards.py）：有設定隨機截圖才在首頁顯示入口
-    "cctv_hazards": bool(os.environ.get("CCTV_SNAP_SOURCES", "").strip()),
+    "cctv_hazards": cctv.snap_configured(),
+    # 首頁「缺失分析」三張圖（/api/findings/analytics）只有地端有；雲端不送就不顯示
+    "analytics": True,
+    # 簽核流程（/api/sign/*）只在雲端；地端首頁不打必定 404 的請求
+    "sign_flow": False,
     # 系統管理（工地／廠商／密碼）的 /api/admin/* 只有雲端有：地端首頁不顯示入口，
     # 免得點進去一直停在「載入中」。雲端不送這個旗標，入口照舊。
     "admin_page": False,
@@ -112,6 +115,12 @@ PUBLIC_DASHBOARD = os.environ.get("PUBLIC_DASHBOARD", "false").lower() == "true"
 HTTPS_ONLY = os.environ.get("HTTPS_ONLY", "false").lower() == "true"
 
 app = FastAPI(title=BRANDING["system_name"], version="0.1.0")
+# 壓縮 HTML／CSS／JS／JSON：看板、首頁冷開可少六成流量。JPEG、PNG、PDF 本來就是
+# 壓過的，再壓一次只省 0.05% 卻要花 30ms，排除。
+import starlette.middleware.gzip as _gzip  # noqa: E402
+_gzip.DEFAULT_EXCLUDED_CONTENT_TYPES = tuple(_gzip.DEFAULT_EXCLUDED_CONTENT_TYPES) + (
+    "image/", "application/pdf")
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 app.add_middleware(
     SessionMiddleware,
     secret_key=SECRET_KEY,
@@ -189,6 +198,28 @@ def save_site_board(site_id: int, request: Request, payload: dict = Body(...),
     return board_payload(site)
 
 
+@app.post("/api/site-board/{site_id}/cctv-mode")
+def save_board_cctv_mode(site_id: int, request: Request, payload: dict = Body(...),
+                         db: Session = Depends(get_db)):
+    """看板監視器格的預設顯示。地端專屬設定，看板其他設定改在雲端維護時也照樣能在這裡存。"""
+    session = need_login(request)
+    user = db.get(User, session["id"])
+    if not user or not user.active or not (user.role == "admin" or
+            (user.role in ("safety", "manager") and user.site_id == site_id)):
+        raise HTTPException(403, "僅管理員或所屬工地的職安人員、主管可維護")
+    if not cctv.snap_configured():
+        raise HTTPException(404, "這台主機沒有設定監視器")
+    mode = payload.get("mode")
+    if mode not in CCTV_MODES:
+        raise HTTPException(400, "監視器格顯示方式錯誤")
+    site = db.get(Site, site_id)
+    if not site or not site.active:
+        raise HTTPException(404, "工地不存在或已停用")
+    site.board_cctv_mode = mode
+    db.commit()
+    return {"cctv_mode": mode}
+
+
 # ---------------------------------------------------------------------------
 # 工地看板的「外部來源」三段：地端 board_data 與雲端排程 runner
 # （backend/cloud-runner/run_external.py）共用同一份組裝邏輯——兩邊輸出的
@@ -252,8 +283,7 @@ def gate_headcount(db: Session, primary_code: str) -> Optional[dict]:
     """門禁（人臉辨識／門禁資料庫）的在場、進場、出場人數，取一小時內最新一筆。
 
     固定以主場站為準，解析不到就回 None（不顯示）——退回全公司加總會把總和
-    放在單一工地名稱底下，疏散時會照著錯的數字點名。舊戰情室與工地看板共用，
-    兩個螢幕的在場人數才會是同一個數字。
+    放在單一工地名稱底下，疏散時會照著錯的數字點名。
     """
     head_since = datetime.now() - timedelta(hours=1)
     rows = (db.query(DeviceReading)
@@ -279,6 +309,20 @@ def news_section(db: Session, limit: int = 8) -> list:
             for n in db.query(NewsItem)
             .order_by(NewsItem.published.desc(), NewsItem.id.desc())
             .limit(limit).all()]
+
+
+def planned_tasks(db: Session, day: date) -> list:
+    """列控表當天進行中的葉工項。工地看板與監視器頁的「應注意危害」共用，
+    兩個畫面對同一天才不會推出不同的危害清單。"""
+    primary_code = BRANDING["primary_site_code"]
+    codes = list(BUILDING_LABELS) or ([primary_code] if primary_code else [])
+    if not codes:
+        return []
+    return (db.query(PlannedTask)
+            .filter(PlannedTask.is_leaf == True,  # noqa: E712
+                    PlannedTask.site_code.in_(codes),
+                    PlannedTask.start_date <= day,
+                    PlannedTask.end_date >= day).all())
 
 
 @app.get("/api/board-data/{site_id}")
@@ -309,13 +353,7 @@ def board_data(site_id: int, request: Request, db: Session = Depends(get_db)):
     wl, worklog = worklog_section(db, today)
 
     # 今日作業危害告知：出工＋列控表今日進行中的葉工項
-    codes = list(BUILDING_LABELS) or ([primary_code] if primary_code else [])
-    tasks = (db.query(PlannedTask)
-             .filter(PlannedTask.is_leaf == True,  # noqa: E712
-                     PlannedTask.site_code.in_(codes),
-                     PlannedTask.start_date <= today,
-                     PlannedTask.end_date >= today).all()) if codes else []
-    hazards = hazards_section(wl, tasks)
+    hazards = hazards_section(wl, planned_tasks(db, today))
 
     # 無災害紀錄以「天」計：起算日當天算第 1 天，逐日累計；起算日
     # （出過事就改成復工日重算）與起算前已累計天數由看板維護頁提供。
@@ -540,9 +578,7 @@ def create_inspection(payload: dict = Body(...), db: Session = Depends(get_db),
             created_by=user["id"],
         )
         if action == "onsite":
-            fd.fixed_at = datetime.now()
-            fd.fix_note = f.get("fix_note") or "當場改善完成"
-            fd.status = "fixed"
+            fd.mark_fixed_onsite(f.get("fix_note"))
         db.add(fd)
         created.append(fd)
 
@@ -671,9 +707,7 @@ def create_coordination(payload: dict = Body(...), db: Session = Depends(get_db)
             created_by=user["id"],
         )
         if action == "onsite":
-            fd.fixed_at = datetime.now()
-            fd.fix_note = f.get("fix_note") or "當場改善完成"
-            fd.status = "fixed"
+            fd.mark_fixed_onsite(f.get("fix_note"))
         db.add(fd)
         created.append(fd)
 
@@ -773,9 +807,7 @@ def create_finding(payload: dict = Body(...), db: Session = Depends(get_db),
         photo_before=payload.get("photo_before"), created_by=user["id"],
     )
     if action == "onsite":
-        f.fixed_at = datetime.now()
-        f.fix_note = payload.get("fix_note") or "當場改善完成"
-        f.status = "fixed"
+        f.mark_fixed_onsite(payload.get("fix_note"))
     db.add(f)
     db.commit()
     return {"ok": True, "finding_id": f.id}
@@ -852,60 +884,40 @@ async def upload_photo(file: UploadFile = File(...), user=Depends(need_login)):
     return {"ok": True, "path": "/" + os.path.relpath(path, BASE_DIR).replace("\\", "/")}
 
 
-# ==========================================================================
-# 戰情室儀表板
-# ==========================================================================
 # ---------------------------------------------------------------------------
-# 監視器
+# 監視器判讀：隨機截圖＋初判＋現場查核（見 docs/監視器危害辨識.md）
 #
-# 地端伺服器就在公司網路內，直接向 NVR 取像即可；雲端那套推送機制
-# （backend/tools/push_snapshots.py + 儲存區 + 權杖）在這裡都不需要。
-# ---------------------------------------------------------------------------
-
-@app.get("/api/cctv/channels")
-def cctv_channels(request: Request):
-    """有哪些頻道可看。未設定 CAM_* 時回空清單，前端據此隱藏整格。"""
-    if not PUBLIC_DASHBOARD and not current_user(request):
-        raise HTTPException(status_code=401, detail="請先登入")
-    return {"enabled": cctv.enabled(), "channels": cctv.channels()}
-
-
-@app.get("/api/cctv/snapshot")
-def cctv_snapshot(request: Request, channel: int = 0):
-    """取一張畫面。
-
-    路徑與參數刻意與雲端版相同，前端才能同一份程式碼兩邊都跑得動——
-    戰情室搬到地端的期間，兩邊會並存一陣子。
-    """
-    if not PUBLIC_DASHBOARD and not current_user(request):
-        raise HTTPException(status_code=401, detail="請先登入")
-    try:
-        data = cctv.snapshot(channel)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:                              # noqa: BLE001
-        # 監視器離線不該讓整個牆面看起來像壞掉，回 503 讓前端只在那一格
-        # 顯示訊息。例外原文只進伺服器記錄——它可能含內部主機位址，
-        # 不該回給未登入就看得到的牆面。
-        print(f"[cctv] 頻道 {channel} 取像失敗：{e}")
-        raise HTTPException(status_code=503,
-                            detail="取像失敗，請查看伺服器記錄")
-
-    return Response(
-        content=data, media_type="image/jpeg",
-        # 已經在伺服器端做了短暫快取，瀏覽器再自行快取會讓畫面停住不動
-        headers={"Cache-Control": "no-store"},
-    )
-
-
-# ---------------------------------------------------------------------------
-# 監視器危害主畫面：隨機截圖＋初判（見 docs/監視器危害辨識.md）
-#
-# 截圖含現場人員影像，權限比照即時監視器畫面（牆面公開模式或登入）。
+# 看板與監視器頁在內網免登入模式（PUBLIC_DASHBOARD）下可以看判讀截圖；
+# 查核人員姓名、排除原因、查核單 PDF、確認／排除等動作一律要登入。
+# 沒設定隨機截圖（CCTV_SNAP_SOURCES）的主機與工地檢視器，整組回 404，
+# 前端看 branding.cctv_hazards 就不會呼叫。
 # ---------------------------------------------------------------------------
 def _cctv_gate(request: Request):
+    if not cctv.snap_configured():
+        raise HTTPException(status_code=404, detail="這台主機沒有設定監視器截圖")
     if not PUBLIC_DASHBOARD and not current_user(request):
         raise HTTPException(status_code=401, detail="請先登入")
+
+
+def _logged_in(request: Request) -> bool:
+    return bool(current_user(request))
+
+
+def _sev(sev: int) -> int:
+    return max(1, min(3, sev))
+
+
+def _jpeg_or_304(request: Request, tag: str, data_fn):
+    """有 ETag 的影像回應：瀏覽器帶同一個 If-None-Match 就回 304，不重算也不重傳。"""
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers={"ETag": tag})
+    data = data_fn()
+    if data is None:
+        # 檔案可能已依保留天數刪除，判讀紀錄還在
+        raise HTTPException(status_code=404, detail="截圖檔已不存在")
+    # private＋no-cache：可以存、每次先問；沒變就是一個 304
+    return Response(content=data, media_type="image/jpeg",
+                    headers={"ETag": tag, "Cache-Control": "private, no-cache"})
 
 
 @app.get("/api/cctv-hazards")
@@ -917,61 +929,104 @@ def cctv_hazards_overview(request: Request, day: Optional[str] = None,
     except ValueError:
         raise HTTPException(status_code=400, detail="日期格式應為 YYYY-MM-DD")
     wl, _ = worklog_section(db, d)
-    return cctv_hazards.overview(db, d, hazards_section(wl))
+    return cctv_hazards.overview(db, d, hazards_section(wl, planned_tasks(db, d)),
+                                 full=_logged_in(request))
 
 
 @app.get("/api/cctv-hazards/snapshot/{snapshot_id}")
 def cctv_hazards_snapshot(snapshot_id: int, request: Request, db: Session = Depends(get_db)):
     _cctv_gate(request)
-    detail = cctv_hazards.snapshot_detail(db, snapshot_id)
+    detail = cctv_hazards.snapshot_detail(db, snapshot_id, full=_logged_in(request))
     if detail is None:
         raise HTTPException(status_code=404, detail="查無此截圖")
     return detail
 
 
 @app.get("/api/cctv-hazards/image/{snapshot_id}")
-def cctv_hazards_image(snapshot_id: int, request: Request, db: Session = Depends(get_db)):
+def cctv_hazards_image(snapshot_id: int, request: Request, w: Optional[int] = None,
+                       db: Session = Depends(get_db)):
+    """原始截圖。w＝縮小寬度（監視器頁卡片用 640，框由前端以比例座標疊上）。"""
     _cctv_gate(request)
     s = db.get(CctvSnapshot, snapshot_id)
-    root = os.path.realpath(UPLOAD_DIR)
-    full = os.path.realpath(os.path.join(UPLOAD_DIR, s.file_path)) if s else ""
-    if not s or not full.startswith(root + os.sep) or not os.path.isfile(full):
-        # 檔案可能已依保留天數刪除，判讀紀錄還在
+    path = cctv_hazards.image_path(s) if s else None
+    if path is None:
         raise HTTPException(status_code=404, detail="截圖檔已不存在")
+    if w:
+        tag, data = cctv_hazards.resized_original(s, max(160, min(w, 1920)))
+        return _jpeg_or_304(request, tag, lambda: data)
     # 截圖拍完就不會變，可以放心讓瀏覽器快取
-    return FileResponse(full, media_type="image/jpeg",
+    return FileResponse(path, media_type="image/jpeg",
                         headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/cctv/live/{camera}")
+def cctv_live(camera: str, request: Request):
+    """工地看板「即時畫面」用：隨機截圖設定中的畫面即時取一張（伺服器端快取 3 秒）。"""
+    _cctv_gate(request)
+    try:
+        data, at = cctv.live_snapshot(camera)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:                              # noqa: BLE001
+        # 例外原文可能含主機位址，只進伺服器記錄，不回給免登入的牆面
+        print(f"[cctv] 即時畫面 {camera} 取像失敗：{e}")
+        raise HTTPException(status_code=503, detail="取像失敗，請查看伺服器記錄")
+    return Response(content=data, media_type="image/jpeg", headers={
+        "Cache-Control": "no-store",
+        # 前端據此顯示取像時間，看得出畫面是不是卡住了
+        "X-Captured-At": datetime.fromtimestamp(at).isoformat(timespec="seconds"),
+    })
+
+
+@app.get("/api/cctv/live-cameras")
+def cctv_live_cameras(request: Request):
+    """即時六格頁用：隨機截圖設定中的畫面清單（不含網址帳密），依設定順序。"""
+    _cctv_gate(request)
+    return {"cameras": cctv.snap_cameras()}
 
 
 @app.get("/api/cctv-hazards/alerts")
 def cctv_hazards_alerts(request: Request, site_id: Optional[int] = None, sev: int = 2,
                         db: Session = Depends(get_db)):
-    """戰情室警示：各畫面最新一張判讀上、嚴重度 >= sev 的危害。
-
-    只有地端有這支；雲端看板打到 404 就當作沒有警示。
-    """
+    """看板用：待查核項目＋各畫面最新判讀。規則見 cctv_hazards 模組說明。"""
     _cctv_gate(request)
-    return cctv_hazards.alerts(db, site_id=site_id, min_severity=max(1, min(3, sev)))
+    return cctv_hazards.alerts(db, site_id=site_id, min_severity=_sev(sev))
 
 
 @app.get("/api/cctv-hazards/annotated/{snapshot_id}")
 def cctv_hazards_annotated(snapshot_id: int, request: Request, f: Optional[int] = None,
-                           sev: int = 1, db: Session = Depends(get_db)):
-    """畫好危害框與編號的截圖（戰情室輪播用；f＝只強調某一項）。"""
+                           sev: int = 1, w: Optional[int] = None, db: Session = Depends(get_db)):
+    """畫好危害框與編號的截圖。f＝只強調某一項；w＝寬度（縮圖用 320～480）。
+
+    ETag 由（截圖、最新判讀、強調項、門檻、寬度）組成，先算 ETag 再決定要不要畫：
+    看板每 15 秒換圖、縮圖重新整理，只要判讀沒變都是 304。
+    """
     _cctv_gate(request)
-    data = cctv_hazards.annotated_snapshot(db, snapshot_id, highlight_id=f,
-                                           min_severity=max(1, min(3, sev)))
-    if data is None:
-        raise HTTPException(status_code=404, detail="截圖檔已不存在")
-    # 重判後框會變，不能長期快取
-    return Response(content=data, media_type="image/jpeg",
-                    headers={"Cache-Control": "no-cache"})
+    width = cctv_hazards._clamp_width(w)
+    hit = cctv_hazards.annotated_etag(db, snapshot_id, f, _sev(sev), width)
+    if hit is None:
+        raise HTTPException(status_code=404, detail="查無此截圖")
+    tag, s, rv = hit
+    return _jpeg_or_304(request, tag, lambda: cctv_hazards.annotated_bytes(
+        db, tag, s, rv, f, _sev(sev), width))
+
+
+@app.get("/api/cctv-hazards/item/{finding_id}")
+def cctv_hazards_item(finding_id: int, request: Request, db: Session = Depends(get_db),
+                      user=Depends(need_login)):
+    """單一初判項目：缺失清單從監視器頁連過來時，不在待查核清單裡也能查核。"""
+    _cctv_gate(request)
+    item = cctv_hazards.item_detail(db, finding_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="查無此項目，或該截圖已重新判讀")
+    return item
 
 
 @app.get("/api/cctv-hazards/finding/{finding_id}/report.pdf")
-def cctv_hazards_report(finding_id: int, request: Request, db: Session = Depends(get_db)):
+def cctv_hazards_report(finding_id: int, request: Request, db: Session = Depends(get_db),
+                        user=Depends(need_login)):
     """單一危害項目的查核單 PDF。即時產生、不存檔：資料都在資料庫，
-    隨時可重產；查核後的紙本簽名掃描才是要留存的紀錄。"""
+    隨時可重產；查核後的紙本簽名掃描才是要留存的紀錄。已查核的帶出結果與缺失單號。"""
     _cctv_gate(request)
     ctx = cctv_hazards.report_context(db, finding_id)
     if ctx is None:
@@ -983,18 +1038,22 @@ def cctv_hazards_report(finding_id: int, request: Request, db: Session = Depends
 
 
 @app.get("/api/cctv-hazards/checks")
-def cctv_hazards_checks(site_id: Optional[int] = None, db: Session = Depends(get_db),
-                        user=Depends(need_login)):
-    """缺失清單頁的「監視器初判・待查核」：待查核（與戰情室警示同一份）＋今日已處理。"""
+def cctv_hazards_checks(request: Request, site_id: Optional[int] = None,
+                        db: Session = Depends(get_db), user=Depends(need_login)):
+    """缺失清單「監視器初判・待查核」：待查核（與看板同一份）＋今日已處理。"""
+    _cctv_gate(request)
     a = cctv_hazards.alerts(db, site_id=site_id, min_severity=2)
     return {"site_code": a["site_code"], "pending": a["items"],
-            "handled": cctv_hazards.handled_today(db)}
+            "suppressed": a["suppressed"],
+            "handled": cctv_hazards.handled_today(db, site_id=site_id),
+            "can_dismiss": user.get("role") in cctv_hazards.CHECK_ROLES}
 
 
 @app.post("/api/cctv-hazards/finding/{finding_id}/confirm")
-def cctv_hazards_confirm(finding_id: int, payload: dict = Body(...),
+def cctv_hazards_confirm(finding_id: int, request: Request, payload: dict = Body(...),
                          db: Session = Depends(get_db), user=Depends(need_login)):
     """現場確認屬實：開立正式缺失（地端，source=cctv）。"""
+    _cctv_gate(request)
     try:
         fd = cctv_hazards.confirm(db, finding_id, payload, user)
     except LookupError as e:
@@ -1005,9 +1064,12 @@ def cctv_hazards_confirm(finding_id: int, payload: dict = Body(...),
 
 
 @app.post("/api/cctv-hazards/finding/{finding_id}/dismiss")
-def cctv_hazards_dismiss(finding_id: int, payload: dict = Body(...),
+def cctv_hazards_dismiss(finding_id: int, request: Request, payload: dict = Body(...),
                          db: Session = Depends(get_db), user=Depends(need_login)):
-    """誤判或現場已排除：記錄原因，不開缺失。"""
+    """誤判或現場已排除：記錄原因，不開缺失。比照缺失覆驗，限職安人員或主管。"""
+    _cctv_gate(request)
+    if user.get("role") not in cctv_hazards.CHECK_ROLES:
+        raise HTTPException(status_code=403, detail="僅職安人員或主管可以排除")
     try:
         cctv_hazards.dismiss(db, finding_id, payload, user)
     except LookupError as e:
@@ -1015,26 +1077,6 @@ def cctv_hazards_dismiss(finding_id: int, payload: dict = Body(...),
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True}
-
-# 雲端同步用的佔位帳號。它只是為了滿足 inspector_id 的外鍵限制而存在，
-# 不是真的有這個人，因此絕不可出現在牆上——顯示成「雲端同步 填了這張表」
-# 會讓看板的人以為那是檢查人員的姓名。
-SYNC_PLACEHOLDER_USER = "cloud-sync"
-
-
-def _person_of(inspection) -> str:
-    """檢查人員姓名。取不到就留白，不要退回帳號名稱。
-
-    現場共用同一組帳號登入，帳號的顯示名稱答不出「這張表是誰檢查的」；
-    早期的紀錄沒有 inspector_name 欄位，補不出來就該留白，
-    填一個看起來像姓名的東西比空白更糟。
-    """
-    if inspection.inspector_name:
-        return inspection.inspector_name
-    u = inspection.inspector
-    if u and u.username != SYNC_PLACEHOLDER_USER:
-        return u.display_name or ""
-    return ""
 
 
 def finding_stats(db: Session) -> dict:
@@ -1066,8 +1108,7 @@ def finding_stats(db: Session) -> dict:
 def finding_breakdown(findings, today: date) -> dict:
     """災害類別分布、廠商缺失排行、近 14 日趨勢。
 
-    戰情室彙總（/api/dashboard，看板推送也用）與首頁「缺失分析」共用同一份算法，
-    同一張圖在兩個地方才不會是兩種數字。
+    首頁「缺失分析」用（原舊戰情室的分析區）。
     """
     by_hazard, by_vendor = {}, {}
     for f in findings:
@@ -1091,7 +1132,7 @@ def finding_breakdown(findings, today: date) -> dict:
 @app.get("/api/findings/analytics")
 def findings_analytics(days: int = 30, site_id: int = None, db: Session = Depends(get_db),
                        user=Depends(need_login)):
-    """首頁「缺失分析」三張圖（原舊戰情室的分析區）。只有地端有。"""
+    """首頁「缺失分析」三張圖。只有地端有（branding.analytics）。"""
     days = max(1, min(days, 365))
     q = db.query(Finding).filter(Finding.found_at >= datetime.now() - timedelta(days=days))
     if site_id:
@@ -1106,7 +1147,7 @@ def findings_summary(db: Session = Depends(get_db), user=Depends(need_login)):
     """首頁「缺失概況」的三個數字。
 
     與雲端同名同結構：首頁兩邊共用同一份程式碼，端點不一致就得在前端分岔。
-    刻意不重用 /api/dashboard——那份彙總很重，首頁只要三個數字。
+    只要三個數字，COUNT 聚合即可。
     """
     return finding_stats(db)
 
@@ -1186,266 +1227,6 @@ def environment_snapshot(db: Session, site_by_id: dict = None,
     # 危害等級高的排前面，值班人員第一眼就看到最需要處理的工地
     environment.sort(key=lambda x: -x["level"])
     return environment
-
-
-@app.get("/api/dashboard")
-def dashboard(request: Request, site_id: int = None, days: int = 30,
-              db: Session = Depends(get_db)):
-    """儀表板彙總。
-
-    預設需登入。設定 PUBLIC_DASHBOARD=true 可開放免登入，
-    僅建議在公司內網的戰情室大螢幕使用。
-    """
-    if not PUBLIC_DASHBOARD and not current_user(request):
-        raise HTTPException(status_code=401, detail="請先登入")
-    today = date.today()
-    since = datetime.now() - timedelta(days=days)
-
-    fq = db.query(Finding).filter(Finding.found_at >= since)
-    if site_id:
-        fq = fq.filter(Finding.site_id == site_id)
-    findings = fq.all()
-
-    todays = [f for f in findings if f.created_at and f.created_at.date() == today]
-    open_items = [f for f in findings if f.status in ("open", "fixed")]
-    overdue = [f for f in findings if f.is_overdue]
-
-    breakdown = finding_breakdown(findings, today)
-
-    # 只計已送出的。草稿與簽核中是還沒完成的表，把它算進「今日檢查」會虛增數字，
-    # 而這個數字是長官在牆上直接看的。
-    iq = (db.query(Inspection)
-          .filter(Inspection.inspect_date == today, Inspection.status.notin_(NOT_SUBMITTED)))
-    if site_id:
-        iq = iq.filter(Inspection.site_id == site_id)
-    todays_insp = iq.all()
-
-    site_rows = []
-    for s in db.query(Site).filter(Site.active == True).all():  # noqa: E712
-        s_find = [f for f in findings if f.site_id == s.id]
-        s_over = [f for f in s_find if f.is_overdue]
-        s_insp = len([i for i in todays_insp if i.site_id == s.id])
-        site_rows.append({
-            "site_id": s.id, "site": s.name,
-            "findings": len(s_find), "open": len([f for f in s_find
-                                                  if f.status in ("open", "fixed")]),
-            "overdue": len(s_over), "inspections_today": s_insp,
-            "light": "red" if s_over else ("yellow" if any(
-                f.status == "open" for f in s_find) else "green"),
-        })
-
-    fixed_durations = [
-        (f.fixed_at - f.found_at).total_seconds() / 3600
-        for f in findings if f.fixed_at and f.found_at
-    ]
-    fixed_durations.sort()
-    median_fix = (fixed_durations[len(fixed_durations) // 2]
-                  if fixed_durations else None)
-
-    # ------------------------------------------------------------------
-    # 現場即時：環境、人數、最新表單
-    #
-    # 這幾塊是戰情室搬到地端的主因——資料源都在公司網路內，雲端根本連不到
-    # 監視器，也沒必要讓每張影像來回穿越網際網路。
-    # ------------------------------------------------------------------
-    primary_code = BRANDING["primary_site_code"]
-    # 牆上重點工項與進度卡片的棟別標籤，模組層解析一次（見 BUILDING_LABELS）
-    bld_labels = BUILDING_LABELS
-
-    _all_sites = db.query(Site).all()
-    site_by_id = {s.id: s for s in _all_sites}
-    site_by_code = {s.code: s for s in _all_sites if s.code}
-
-    environment = environment_snapshot(db, site_by_id, site_by_code)
-
-    headcount = gate_headcount(db, primary_code)
-
-    # 最新交出來的表單：工地填完後要在牆上馬上看得到結果
-    recent_insp = (db.query(Inspection)
-                   .filter(Inspection.status.notin_(NOT_SUBMITTED))
-                   .order_by(Inspection.inspect_date.desc(), Inspection.id.desc())
-                   .limit(20).all())
-    recent_coord = (db.query(Coordination)
-                    .filter(Coordination.status.notin_(NOT_SUBMITTED))
-                    .order_by(Coordination.work_date.desc(), Coordination.id.desc())
-                    .limit(20).all())
-
-    recent_forms = []
-    for i in recent_insp:
-        # 本機填的表有逐項結果就直接算；雲端同步來的沒有逐項資料，用同步帶回來的
-        # 彙總。兩者都沒有才是真的未知——這時不能顯示「全數符合」，那會讓牆上把
-        # 一張有缺失的表看成沒問題。
-        if i.results:
-            fails = len([r for r in i.results if r.result == "fail"])
-        else:
-            fails = i.fail_count
-        recent_forms.append({
-            "kind": "inspection", "on_date": i.inspect_date.isoformat(),
-            "site": i.site.name if i.site else "", "building": i.building,
-            "title": i.form.title if getattr(i, "form", None) else i.form_code,
-            "person": _person_of(i),
-            "result": ("未知" if fails is None else
-                       f"{fails} 項不符合" if fails else "全數符合"),
-            "ok": fails == 0,
-            "pdf_url": f"/api/inspections/{i.id}/pdf" if i.pdf_path else None,
-        })
-    for c in recent_coord:
-        recent_forms.append({
-            "kind": "coordination", "on_date": c.work_date.isoformat(),
-            "site": c.site.name if c.site else "", "building": c.building,
-            "title": "每日協議、巡視及處理紀錄表",
-            "person": c.recorder_name or "",
-            "result": f"{len(c.attendees) or c.attendee_count or 0} 家廠商",
-            "ok": True,
-            "pdf_url": f"/api/coordinations/{c.id}/pdf" if c.pdf_path else None,
-        })
-    recent_forms.sort(key=lambda x: x["on_date"], reverse=True)
-    recent_forms = recent_forms[:20]
-
-    # ------------------------------------------------------------------
-    # 今日重點工項
-    #
-    # 回答牆上的第二個問題：「今天在做什麼、要注意什麼」。
-    # 資料來自列控表匯入（backend/tools/import_schedule.py）；未來現場改為每日
-    # 回報實際進度時，同一張表以 source='daily_report' 並存即可。
-    # 只取葉工項——上層的「基礎工程」是彙總，掛上牆沒有意義。
-    # ------------------------------------------------------------------
-    tt = date.today()
-    # 一次抓回全部葉工項：「今日進行中」在 Python 內過濾，「預定進度」
-    # （下方）用同一份清單加總。原本各查一次，第二次還是無日期條件的
-    # 全表掃描——這個端點每分鐘被牆面與每台檢視器各打一次，省一趟是一趟。
-    leaf_tasks = (db.query(PlannedTask)
-                  .filter(PlannedTask.is_leaf == True)  # noqa: E712
-                  .order_by(PlannedTask.site_code, PlannedTask.start_date)
-                  .all())
-    ptasks = [t for t in leaf_tasks if t.start_date <= tt <= t.end_date]
-    today_tasks = []
-    for t in ptasks:
-        t_site = site_by_id.get(t.site_id)
-        total = (t.end_date - t.start_date).days + 1
-        today_tasks.append({
-            "site": t_site.name if t_site else t.site_code,
-            "site_code": t.site_code,
-            "building": bld_labels.get(t.site_code),
-            "name": t.name,
-            "start": t.start_date.isoformat(),
-            "end": t.end_date.isoformat(),
-            "day_no": (tt - t.start_date).days + 1,
-            "total_days": total,
-            # 首日與末日要特別標示：吊裝首日、灌漿收尾都是事故高發時點
-            "first_day": t.start_date == tt,
-            "last_day": t.end_date == tt,
-            "hazards": hazards_of(t.name),
-        })
-
-    # ------------------------------------------------------------------
-    # 工程進度（財務）
-    #
-    # 來自 FinOps 月結（collectors/finops.py）。**以金額衡量**，不是施工
-    # 進度——牆上必須標明，否則會被當成現場做到幾成。
-    # 對照的是「實際 vs 預估」：成本投入是 S 曲線，拿時間進度比會誤判。
-    # ------------------------------------------------------------------
-    prog_rows = (db.query(DeviceReading)
-                 .filter(DeviceReading.device_type == "progress")
-                 .order_by(DeviceReading.reading_at.desc()).all())
-    prog_by_site = {}
-    for r in prog_rows:
-        sc = r.site_code or r.device_id
-        slot = prog_by_site.setdefault(sc, {"site_code": sc, "at": r.reading_at})
-        if slot["at"] != r.reading_at:
-            continue              # 只取每個工地最新一個月結
-        slot[r.metric] = float(r.value_num) if r.value_num is not None else None
-
-    progress = []
-    for sc, slot in prog_by_site.items():
-        actual, est = slot.get("progress_actual"), slot.get("progress_est")
-        if actual is None or est is None:
-            continue
-        p_site = site_by_code.get(sc)
-        at = slot["at"]
-        progress.append({
-            "site": p_site.name if p_site else sc,
-            "site_code": sc,
-            "building": bld_labels.get(sc),
-            "source": "finops",
-            "actual": actual, "est": est,
-            "gap": round(actual - est, 1),      # 正＝超前、負＝落後
-            "time_rate": slot.get("progress_time"),
-            # 公司慣用民國年月；月結成本落後當期約一個月，標明截止月份
-            "month": f"{at.year - 1911}/{at.month:02d}",
-        })
-
-    # ------------------------------------------------------------------
-    # 沒有 FinOps 月結的部署（工地檢視器完全不碰公司資料庫）退而求其次：
-    # 依列控表工期推算「預定進度」——每個葉工項算已過工期，工期加權加總。
-    #
-    # 這與 FinOps 的意義完全不同：工期加權而非產值加權（與全程營運的
-    # S 曲線會有出入），而且**沒有實際值可對照、看不出超前落後**。
-    # 前端據 source 欄位分開呈現並標明推算依據，不與實際進度混用。
-    # 已有 FinOps 資料的工地不覆蓋——實際值永遠優先。
-    # ------------------------------------------------------------------
-    covered = {p["site_code"] for p in progress}
-    sched_acc: dict = {}
-    for t in leaf_tasks:        # 與「今日重點工項」共用同一次查詢的結果
-        if t.site_code in covered:
-            continue
-        total = max((t.end_date - t.start_date).days + 1, 1)
-        done = min(max((tt - t.start_date).days + 1, 0), total)
-        acc = sched_acc.setdefault(t.site_code, [0, 0])
-        acc[0] += done
-        acc[1] += total
-    for sc, (done, total) in sched_acc.items():
-        if not total:
-            continue
-        s_site = site_by_code.get(sc)
-        progress.append({
-            "site": s_site.name if s_site else sc,
-            "site_code": sc,
-            "building": bld_labels.get(sc),
-            "source": "schedule",
-            "plan": round(done / total * 100, 1),
-        })
-    progress.sort(key=lambda x: x["site_code"])
-
-    return {
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
-        "range_days": days,
-        "environment": environment,
-        "environment_spec": thresholds_payload(),
-        "headcount": headcount,
-        "recent_forms": recent_forms,
-        "today_tasks": today_tasks,
-        "progress": progress,
-        "kpi": {
-            "findings_today": len(todays),
-            "findings_range": len(findings),
-            "onsite_fixed": len([f for f in findings if f.action_type == "onsite"]),
-            "scheduled": len([f for f in findings if f.action_type == "scheduled"]),
-            "open": len(open_items),
-            "overdue": len(overdue),
-            "closed_rate": round(
-                100 * len([f for f in findings if f.status == "closed"]) / len(findings), 1
-            ) if findings else 100.0,
-            "median_fix_hours": round(median_fix, 1) if median_fix is not None else None,
-            "inspections_today": len(todays_insp),
-        },
-        **breakdown,
-        "sites": site_rows,
-        "overdue_list": sorted([{
-            "no": f"F{f.id:06d}", "site": f.site.name, "building": f.building,
-            "description": f.description,
-            "vendor": f.vendor.name if f.vendor else "", "person": f.responsible_person,
-            "due_date": f.due_date.isoformat() if f.due_date else None,
-            "days_over": (today - f.due_date).days if f.due_date else 0,
-        } for f in overdue], key=lambda x: -x["days_over"])[:20],
-        "recent": [{
-            "no": f"F{f.id:06d}", "site": f.site.name, "building": f.building,
-            "found_at": f.found_at.isoformat(timespec="minutes"),
-            "hazard_label": f.hazard_label, "description": f.description,
-            "vendor": f.vendor.name if f.vendor else "", "status": f.status,
-            "action_type": f.action_type,
-        } for f in sorted(findings, key=lambda x: x.found_at, reverse=True)[:15]],
-    }
 
 
 # ==========================================================================
@@ -1552,8 +1333,16 @@ def asset_version() -> str:
     return str(latest)
 
 
+# 已刪除頁面的舊網址：牆上的大螢幕、工地電腦可能存成書籤或開機首頁，
+# 直接 404 的話沒人看管的牆面會一直停在錯誤頁。參數原樣帶過去（含 ?k=）。
+RETIRED_PAGES = {
+    "dashboard-detail": "/static/dashboard.html",   # 舊戰情室（2026-11-05 刪除）
+    "cctv-live": "/static/cctv-grid.html",          # 監視器即時監看（改名即時六格）
+}
+
+
 @app.get("/static/{page}.html")
-def serve_page(page: str):
+def serve_page(page: str, request: Request):
     """送出前端頁面，並在樣式與腳本的網址後面加上版本戳。
 
     為什麼不只靠 Cache-Control
@@ -1568,6 +1357,9 @@ def serve_page(page: str):
     """
     if not _PAGE_NAME.fullmatch(page):
         raise HTTPException(status_code=404, detail="查無此頁")
+    if page in RETIRED_PAGES:
+        q = request.url.query
+        return RedirectResponse(RETIRED_PAGES[page] + (f"?{q}" if q else ""), status_code=301)
 
     path = os.path.join(FRONTEND_DIR, f"{page}.html")
     if not os.path.isfile(path):
@@ -1603,7 +1395,13 @@ class RevalidatingStatic(StaticFiles):
 
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
-        resp.headers["Cache-Control"] = "no-cache"
+        # HTML 內的 CSS／JS 網址都帶了 ?v=<版本戳>（serve_page），檔案一改網址就變，
+        # 這種網址可以放心長期快取——換頁不必每個資產都回來問一次。
+        # 沒帶版本戳的（直接打網址、圖片字型）維持每次先問。
+        if b"v=" in (scope.get("query_string") or b""):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            resp.headers["Cache-Control"] = "no-cache"
         return resp
 
 

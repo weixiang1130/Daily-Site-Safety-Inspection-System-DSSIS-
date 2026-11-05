@@ -18,6 +18,7 @@ NVARCHAR(MAX)，避免非 Unicode 定序造成中文亂碼。
 import os
 import urllib.parse
 from datetime import date, datetime
+from typing import Optional
 
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, Unicode,
@@ -27,6 +28,8 @@ from sqlalchemy.dialects import mssql
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 上傳檔（照片、簽名、PDF、監視器截圖）的根目錄。各模組一律從這裡取，不各自拼路徑
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 
 # --------------------------------------------------------------------------
 # 連線字串
@@ -107,6 +110,9 @@ class Site(Base):
     sort_order = Column(Integer, nullable=False, default=0)
     board_config = Column(UnicodeText)
     board_revision = Column(Integer, default=0)
+    # 工地看板監視器格的預設顯示（alerts／live）。只存在地端、不隨表單同步：
+    # 監視器只有地端有，board_config 則以雲端為準、每次同步整包蓋掉，放進去會被洗掉
+    board_cctv_mode = Column(Unicode(8))
 
 
 class Vendor(Base):
@@ -285,6 +291,16 @@ class Finding(Base):
         if self.action_type != "scheduled" or not self.due_date:
             return False
         return self.due_date < date.today()
+
+    def mark_fixed_onsite(self, note: Optional[str] = None) -> None:
+        """立即改善＝當場已改善，狀態進「待複驗」等安衛人員覆驗。
+
+        自主檢查、協議巡視、單筆開立、監視器確認屬實四個入口共用這一份，
+        規則改了才不會有某個入口沒跟上。
+        """
+        self.fixed_at = datetime.now()
+        self.fix_note = (note or "").strip() or "當場改善完成"
+        self.status = "fixed"
 
 
 # --------------------------------------------------------------------------
@@ -539,7 +555,7 @@ class NewsItem(Base):
 
 
 class PlannedTask(Base):
-    """排程工項——儀表板「今日重點工項」的資料來源。
+    """排程工項（列控表）——工地看板「今日作業危害」推危害用的今日工項。
 
     目前由 backend/tools/import_schedule.py 從各工地的列控表（MS Project 匯出的
     project 工作表）整份匯入，source='schedule'。未來現場改為每日回報
@@ -574,9 +590,9 @@ class PlannedTask(Base):
 #
 # 三張表分開：截圖（事實）／辨識（某一版判讀規則對某張圖的判讀）／危害（逐項）。
 # 判讀規則改版時可以對同一批舊圖重跑，不必重新截圖；舊判讀保留對照。
-# 這是「AI 初判紀錄」，刻意不寫進 findings（缺失）——缺失要有人到場確認、
-# 有責任廠商與改善追蹤，AI 看一張圖給不出這些（2026-10-30 檢討會：AI 看照片
-# 辨識缺失是構想、非本階段）。要轉成缺失由安衛人員看過後自己開單。
+# 判讀是「初判紀錄」，刻意不直接寫進 findings（缺失）——缺失要有人到場確認、
+# 有責任廠商與改善追蹤（2026-10-30 檢討會）。到場確認屬實後，在缺失清單按
+# 「確認屬實」才開立缺失（cctv_hazard_checks 記錄這個對應）。
 # ---------------------------------------------------------------------------
 class CctvSnapshot(Base):
     __tablename__ = "cctv_snapshots"

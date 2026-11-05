@@ -9,8 +9,10 @@
 
 1. 取清單：`python ../tools/cctv_review.py pending --date <今天 YYYY-MM-DD>`
    （設 `PYTHONIOENCODING=utf-8`）。輸出 JSON 含：
-   - `pending`：待判讀截圖（`snapshot_id`、`camera`、`taken_at`、`image_path`）
-   - `work_context`：當天 LINE 出工回報（棟別｜廠商｜人數｜工種｜施作）
+   - `pending`：待判讀截圖（`snapshot_id`、`camera`、`taken_at`、`work_date`、`image_path`）。
+     會包含前幾天沒判讀到的圖（app 沒開時漏掉的），照樣判讀。
+   - `work_context`：依日期分的 LINE 出工回報（棟別｜廠商｜人數｜工種｜施作），
+     判讀某張圖時看它 `work_date` 那一天的
    - `categories`／`category_guide`：可用的危害類別與各類別的法定應辦事項
    清單是空的就跳到第 5 步。
 2. 逐張用 Read 看 `image_path` 的圖。可疑但太小的地方，用 Python（PIL）
@@ -34,9 +36,9 @@
    ```
 
 4. 寫入：`python ../tools/cctv_review.py record <JSON 路徑>`。驗證失敗會整批
-   不寫入並說明原因，修正 JSON 後重跑即可（同版本重判會覆蓋舊結果）。
-5. 產報告：`python ../tools/cctv_review.py report --date <日期>`（輸出 HTML 路徑），
-   再跑 `summary --date <日期>`，把摘要（含所有「高」）回報出來。
+   不寫入並說明原因，修正 JSON 後重跑即可（同版本重判會覆蓋舊結果；
+   已有項目經現場查核的截圖不能覆蓋，工具會指出是哪一張，把它從 JSON 拿掉再送）。
+5. 摘要：`python ../tools/cctv_review.py summary --date <今天>`，把摘要（含所有「高」）回報出來。
 
 ## 判讀標準
 
@@ -58,7 +60,8 @@
   和旁邊的機械）就框住涵蓋兩者的最小範圍。整區性的狀況（全區雜亂）看不出明確
   位置時可以省略 box。
 - **法規依據不要自己寫**：`record` 會依類別自動帶出已核對過的條文。
-- `usable: false`：畫面黑、糊、被遮、夜間無作業。scene 寫原因，hazards 留空。
+- `usable: false`：畫面黑、糊、被遮、夜間無作業。scene 寫原因，hazards 留空，
+  risk_level 可省略或填 null。usable 一律用 JSON 的 true／false，不要用字串。
 - `people_count`：看得出來的人數，不確定就寫看得到的最少人數。
 - 同一個攝影機每天會拍好幾次、固定物（同一堆廢料）會重複出現，照樣列，
   但 description 寫具體，方便日後比對有沒有改善。

@@ -92,6 +92,8 @@ html.theme-news .cycle-strip .next-line{border-bottom:0;padding-bottom:0;font-si
 html.theme-news .cycle-strip .later li{border-bottom:0;padding-bottom:0}
 html.theme-news .cctv-stage{border:1px solid var(--ink)}
 html.theme-news .cctv-cap{font-family:var(--serif)}
+html.theme-news .cctv-mode button{font:.6875rem var(--mono);letter-spacing:.06em;border-color:var(--ink);color:var(--ink)}
+html.theme-news .cctv-mode button[aria-pressed="true"]{background:var(--ink);color:var(--paper,#fff)}
 html.theme-news .now-meta{color:var(--paper);font-family:var(--body-serif)}
 html.theme-news .now-meta #nowSpan{font-family:var(--mono);color:var(--n400)}
 html.theme-news .now-progress{background:#333}

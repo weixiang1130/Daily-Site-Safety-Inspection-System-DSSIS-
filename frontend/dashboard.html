@@ -84,7 +84,7 @@
   <!-- 監視器初判（地端）：待現場查核的疑似危害輪播；沒有待查核時輪播各畫面最新判讀。
        雲端或未設定隨機截圖時整格隱藏，危害與環境各撐 3 欄 -->
   <section class="board-panel cctv" id="cctvPanel" style="--i:2" hidden>
-    <header class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="1"/><path d="M16 10.5 21 8v8l-5-2.5"/></svg></span><h2 title="監視器截圖自動判讀的初判結果，不是缺失；請到現場確認後於缺失清單開立或排除">監視器初判</h2><small id="cctvMeta"></small></header>
+    <header class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="1"/><path d="M16 10.5 21 8v8l-5-2.5"/></svg></span><h2 id="cctvTitle" title="監視器截圖自動判讀的初判結果，不是缺失；請到現場確認後於缺失清單開立或排除">監視器初判</h2><span class="cctv-mode" role="group" aria-label="監視器格顯示"><button type="button" data-mode="alerts" aria-pressed="true">待查核</button><button type="button" data-mode="live" aria-pressed="false">即時</button></span><small id="cctvMeta"></small></header>
     <div class="cctv-stage"><img id="cctvImg" alt="監視器判讀截圖"><p class="cctv-alert" id="cctvAlert" role="status" hidden></p><p class="cctv-msg" id="cctvMsg" hidden></p></div>
     <p class="cctv-cap" id="cctvCap"></p>
   </section>

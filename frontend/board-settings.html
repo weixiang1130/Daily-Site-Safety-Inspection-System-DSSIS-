@@ -72,6 +72,22 @@
     <span class="muted" id="saveState"></span>
   </div>
   </fieldset></form>
+
+  <!-- 只有設定了監視器隨機截圖的地端主機才有這一格 -->
+  <div class="card editor-card hidden" id="cctvModeCard">
+    <h2>監視器格</h2>
+    <p class="muted">看板右上「監視器初判」格開機後預設顯示什麼。看板上的切換鈕可以臨時改看另一種，
+      重新整理後回到這裡的設定。這一項只存在這台主機，選了就存，不用按下方「儲存設定」。</p>
+    <div class="row">
+      <div><label>預設顯示</label>
+        <select id="cctvMode">
+          <option value="alerts">待查核：疑似危害的判讀截圖（沒有待查核時輪播各畫面最新判讀）</option>
+          <option value="live">即時畫面：各監視畫面輪播現在的狀況</option>
+        </select></div>
+    </div>
+    <p class="muted" id="cctvModeState" aria-live="polite"></p>
+  </div>
+
 </div>
 
 <script src="/static/common.js"></script>
@@ -81,6 +97,9 @@ let seq = 0;   // 列的流水 id，只在本頁內有意義
 
 (async () => {
   renderBrand('war_room_name');
+  loadBranding().then(b => {
+    document.getElementById('cctvModeCard').classList.toggle('hidden', !(b && b.cctv_hazards));
+  }).catch(() => {});
   const r = await API.get('/api/me');
   if (!r.user) { location.href = '/static/index.html?next=' + encodeURIComponent(location.pathname); return; }
 
@@ -97,8 +116,24 @@ let seq = 0;   // 列的流水 id，只在本頁內有意義
   document.getElementById('form').addEventListener('input', e => {
     if (e.target.classList && e.target.value.trim()) e.target.classList.remove('missing');
   });
+  document.getElementById('cctvMode').addEventListener('change', saveCctvMode);
   load();
 })();
+
+async function saveCctvMode(e) {
+  const sel = e.target, state = document.getElementById('cctvModeState');
+  sel.disabled = true;
+  state.textContent = '儲存中…';
+  try {
+    await API.post(`/api/site-board/${SITE_ID}/cctv-mode`, { mode: sel.value });
+    state.textContent = '已儲存，看板下次重新整理時套用。';
+  } catch (err) {
+    state.textContent = '儲存失敗：' + err.message;
+    toast('儲存失敗：' + err.message, 4200);
+  } finally {
+    sel.disabled = false;
+  }
+}
 
 async function load() {
   if (!SITE_ID) return;
@@ -129,6 +164,7 @@ async function load() {
   const s = d.config.safety || {};
   document.getElementById('safetyStart').value = s.start_date || '';
   document.getElementById('safetyBase').value = s.base_days || '';
+  document.getElementById('cctvMode').value = d.cctv_mode || 'alerts';
 }
 
 const ROW_FIELDS = {
