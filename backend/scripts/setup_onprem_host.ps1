@@ -205,6 +205,13 @@ if ($CheckOnly) {
     # 氣象歷史歸檔（分析用）：與同步同一時間，只抓已過完的日子，關機漏掉的日子下次自動補
     Register-SafetyOpsTask 'SafetyOps-WeatherArchive' 'run_weather_archive.cmd' `
         (New-ScheduledTaskTrigger -Daily -At '10:00')
+    # 監視器隨機截圖（AI 危害辨識用）：每 10 分鐘醒來，只在當天的隨機時點才拍，
+    # 其餘時間不連 NVR。沒設 CCTV_SNAP_SOURCES 時一張都不拍（日誌會寫原因）
+    if ($envText2 -match '(?m)^\s*CCTV_SNAP_SOURCES\s*=\s*\S') {
+        Register-SafetyOpsTask 'SafetyOps-CctvSnapshot' 'run_cctv_snapshot.cmd' (& $every 10)
+    } else {
+        Say-Warn ' CCTV_SNAP_SOURCES 未設定，略過監視器隨機截圖排程'
+    }
     foreach ($old in 'SafetyOps-Sync-AM', 'SafetyOps-Sync-PM') {
         if (Get-ScheduledTask -TaskName $old -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskName $old -Confirm:$false

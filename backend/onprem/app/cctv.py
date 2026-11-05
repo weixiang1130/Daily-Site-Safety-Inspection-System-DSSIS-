@@ -62,14 +62,28 @@ def snapshot(channel: int) -> bytes:
 
     # 取像放在鎖外面：一次取像要一兩秒，若在鎖內，另一個頻道的請求會被
     # 無謂地擋住。同一頻道同時進來兩個請求最多就是多取一次，可以接受。
+    content = fetch_jpeg(env("CAM_URL"), channel, env("CAM_USER"), env("CAM_PASS"))
+
+    with _lock:
+        _cache[channel] = (time.time(), content)
+    return content
+
+
+def fetch_jpeg(base_url: str, channel: int, user: str, password: str,
+               timeout: int = TIMEOUT) -> bytes:
+    """向 NVR 取一張畫面，不快取、不檢查允許清單（呼叫端自己把關）。
+
+    牆面即時畫面（snapshot）與隨機截圖收集程式（collectors/cctv_snapshot.py）
+    共用這一份：驗證方式與「回 200 卻不是影像」的判斷只寫一次。
+    """
     import requests
     from requests.auth import HTTPDigestAuth
 
     r = requests.get(
-        f"{env('CAM_URL').rstrip('/')}/cgi-bin/snapshot.cgi",
+        f"{base_url.rstrip('/')}/cgi-bin/snapshot.cgi",
         params={"channel": channel},
-        auth=HTTPDigestAuth(env("CAM_USER"), env("CAM_PASS")),
-        timeout=TIMEOUT,
+        auth=HTTPDigestAuth(user, password),
+        timeout=timeout,
     )
     r.raise_for_status()
 
@@ -80,9 +94,6 @@ def snapshot(channel: int) -> bytes:
         raise RuntimeError(f"回傳非影像內容（{ctype}）：{r.content[:80]!r}")
     if len(r.content) < 1024:
         raise RuntimeError(f"影像過小（{len(r.content)} 位元組），可能不是有效畫面")
-
-    with _lock:
-        _cache[channel] = (time.time(), r.content)
     return r.content
 
 

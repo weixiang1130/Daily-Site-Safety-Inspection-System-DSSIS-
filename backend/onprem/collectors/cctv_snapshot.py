@@ -1,0 +1,244 @@
+"""監視器隨機截圖——上班時間內隨機時點擷取工作實況，供 AI 危害辨識。
+
+流程（見 docs/監視器危害辨識.md）
+-------------------------------
+1. 本程式由排程每 10 分鐘叫一次。每天的截圖時點事先決定好：把上班時段
+   （扣掉午休）等分成 N 段，每段內隨機挑一分鐘——「分層隨機」，保證一天
+   拍得到早中晚，又不會被現場摸清規律。
+2. 時點到了、而且這個時點還沒拍過，就把設定的所有畫面各拍一張，
+   存進 uploads/cctv/<工地>/<日期>/，資料庫 cctv_snapshots 記一筆。
+3. 判讀由 backend/tools/cctv_review.py 處理（Claude 桌面版排程每天叫一次）。
+
+為什麼不直接在時點啟動排程
+--------------------------
+Windows 排程每天換不同時間要每天重新註冊，筆電關機也補不回來。固定每 10 分
+鐘醒來看「有沒有到期還沒拍的時點」，錯過的時點在寬限時間內開機還能補拍。
+超過寬限就放棄：下午三點補拍早上九點的時點，拍到的已經不是那個時段的作業。
+
+時點的亂數以「日期＋工地＋SECRET_KEY」為種子：同一天重跑結果相同（才能判斷
+某個時點拍過沒），但沒有金鑰的人推不出時點。
+
+只能在公司網路內跑：監視器主機對來源 IP 有限制，雲端取不到（見 app/cctv.py）。
+
+設定（.env.onprem，範本見 .env.onprem.example 的 CCTV_SNAP_* 區塊）
+  CCTV_SNAP_SOURCES  JSON 陣列，每台主機 {"name","url","channels",["labels"]}；
+                     帳密未寫時沿用 CAM_USER／CAM_PASS
+  CCTV_SNAP_SITE     工地代碼，預設 PRIMARY_SITE_CODE
+  CCTV_SNAP_PER_DAY  每天幾個時點，預設 6
+  CCTV_SNAP_HOURS    上班時段，預設 07:30-17:00
+  CCTV_SNAP_BREAK    午休（不拍），預設 12:00-13:00
+  CCTV_SNAP_WEEKDAYS 哪幾天拍（1＝週一…7＝週日），預設 1-6
+  CCTV_SNAP_GRACE_MIN 錯過時點的補拍寬限分鐘，預設 40
+  CCTV_SNAP_KEEP_DAYS 截圖保留天數，0＝不刪（預設）
+
+手動：python -m collectors.cctv_snapshot --now    立刻拍一輪（slot＝-1）
+      python -m collectors.cctv_snapshot --plan   列出今天的時點
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import shutil
+import sys
+from datetime import date, datetime, time as dtime, timedelta
+from typing import List, Optional, Tuple
+
+from app.cctv import fetch_jpeg
+from app.db import BASE_DIR, CctvSnapshot, SessionLocal, init_db
+from collectors.config import env, load_env, log
+
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
+SNAP_SUBDIR = "cctv"
+
+
+# ---------------------------------------------------------------------------
+# 設定
+# ---------------------------------------------------------------------------
+def _hhmm(text: str) -> dtime:
+    h, m = text.strip().split(":")
+    return dtime(int(h), int(m))
+
+
+def _range(text: str) -> Tuple[dtime, dtime]:
+    a, b = text.split("-")
+    return _hhmm(a), _hhmm(b)
+
+
+def site_code() -> str:
+    return env("CCTV_SNAP_SITE") or env("PRIMARY_SITE_CODE") or "SITE"
+
+
+def sources() -> List[dict]:
+    """解析 CCTV_SNAP_SOURCES。格式錯直接丟例外——默默當成沒設定的話，
+    排程每 10 分鐘空轉、一張圖都沒有，卻沒有任何錯誤訊息。"""
+    raw = env("CCTV_SNAP_SOURCES")
+    if not raw:
+        return []
+    out = []
+    for s in json.loads(raw):
+        chans = [int(c) for c in s["channels"]]
+        out.append({
+            "name": str(s["name"]),
+            "url": s["url"],
+            "user": s.get("user") or env("CAM_USER"),
+            "password": s.get("password") or env("CAM_PASS"),
+            "channels": chans,
+            "labels": {int(k): v for k, v in (s.get("labels") or {}).items()},
+        })
+    return out
+
+
+def weekdays() -> set:
+    spec = env("CCTV_SNAP_WEEKDAYS") or "1-6"
+    days = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if "-" in part:
+            a, b = part.split("-")
+            days.update(range(int(a), int(b) + 1))
+        elif part:
+            days.add(int(part))
+    return days
+
+
+# ---------------------------------------------------------------------------
+# 當天時點
+# ---------------------------------------------------------------------------
+def plan(day: date) -> List[datetime]:
+    """當天的截圖時點（分層隨機）。非拍攝日回空清單。"""
+    if day.isoweekday() not in weekdays():
+        return []
+    n = int(env("CCTV_SNAP_PER_DAY") or 6)
+    start, end = _range(env("CCTV_SNAP_HOURS") or "07:30-17:00")
+    b1, b2 = _range(env("CCTV_SNAP_BREAK") or "12:00-13:00")
+
+    def minutes(t: dtime) -> int:
+        return t.hour * 60 + t.minute
+
+    # 可拍的分鐘（扣掉午休）攤平成一條線，再等分成 n 段
+    spans = [(minutes(start), min(minutes(end), minutes(b1))),
+             (max(minutes(start), minutes(b2)), minutes(end))]
+    spans = [(a, b) for a, b in spans if b > a]
+    timeline = [m for a, b in spans for m in range(a, b)]
+    if not timeline or n <= 0:
+        return []
+
+    seed = hashlib.sha256(f"{day.isoformat()}|{site_code()}|{env('SECRET_KEY')}".encode()).hexdigest()
+    rng = random.Random(seed)
+    seg = len(timeline) / n
+    out = []
+    for i in range(n):
+        lo, hi = int(i * seg), max(int((i + 1) * seg) - 1, int(i * seg))
+        m = timeline[rng.randint(lo, hi)]
+        out.append(datetime.combine(day, dtime(m // 60, m % 60)))
+    return out
+
+
+def due_slot(now: datetime) -> Optional[int]:
+    """現在應該拍的時點編號（到期、在寬限內、還沒拍過）。沒有則回 None。"""
+    grace = timedelta(minutes=int(env("CCTV_SNAP_GRACE_MIN") or 40))
+    slots = plan(now.date())
+    with SessionLocal() as s:
+        done = {r[0] for r in s.query(CctvSnapshot.slot).filter(
+            CctvSnapshot.site_code == site_code(),
+            CctvSnapshot.taken_at >= datetime.combine(now.date(), dtime.min),
+            CctvSnapshot.taken_at < datetime.combine(now.date() + timedelta(days=1), dtime.min),
+        ).distinct()}
+    # 只取最近一個到期的：連錯過兩個時點時，一次拍一輪就好，不要連拍兩輪一樣的畫面
+    for i in reversed(range(len(slots))):
+        if slots[i] <= now < slots[i] + grace and i not in done:
+            return i
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 截圖
+# ---------------------------------------------------------------------------
+def capture(slot: int, now: Optional[datetime] = None) -> str:
+    srcs = sources()
+    if not srcs:
+        raise RuntimeError("CCTV_SNAP_SOURCES 未設定")
+    site = site_code()
+    ok, fail = 0, []
+    for src in srcs:
+        for ch in src["channels"]:
+            cam = f"{src['name']}-{ch}"
+            taken = now or datetime.now()
+            try:
+                img = fetch_jpeg(src["url"], ch, src["user"], src["password"])
+            except Exception as e:                      # noqa: BLE001
+                # 錯誤訊息不帶網址：主機位址屬於設定，不進日誌以外的地方
+                fail.append(f"{cam}：{type(e).__name__} {str(e)[:80]}")
+                continue
+            taken = taken.replace(microsecond=0)
+            rel = os.path.join(SNAP_SUBDIR, site, taken.strftime("%Y-%m-%d"),
+                               f"{taken:%H%M%S}_{cam}.jpg")
+            full = os.path.join(UPLOAD_DIR, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(img)
+            with SessionLocal() as s:
+                s.add(CctvSnapshot(
+                    site_code=site, camera=cam, camera_label=src["labels"].get(ch),
+                    slot=slot, taken_at=taken, file_path=rel.replace("\\", "/"),
+                    bytes=len(img), sha256=hashlib.sha256(img).hexdigest()))
+                s.commit()
+            ok += 1
+    msg = f"監視器截圖 時點{slot}：成功 {ok} 張"
+    if fail:
+        msg += f"，失敗 {len(fail)} 張（" + "；".join(fail) + "）"
+    return msg
+
+
+def purge_old(today: date) -> Optional[str]:
+    """刪除超過保留天數的截圖檔（資料庫紀錄保留，判讀結果仍可查）。"""
+    keep = int(env("CCTV_SNAP_KEEP_DAYS") or 0)
+    if keep <= 0:
+        return None
+    root = os.path.join(UPLOAD_DIR, SNAP_SUBDIR, site_code())
+    if not os.path.isdir(root):
+        return None
+    cutoff = today - timedelta(days=keep)
+    removed = 0
+    for name in os.listdir(root):
+        try:
+            d = date.fromisoformat(name)
+        except ValueError:
+            continue
+        if d < cutoff:
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            removed += 1
+    return f"已刪除 {removed} 天的舊截圖" if removed else None
+
+
+def run_once(now: Optional[datetime] = None) -> Optional[str]:
+    now = now or datetime.now()
+    slot = due_slot(now)
+    if slot is None:
+        return None                                     # 沒到期：安靜結束，不寫日誌
+    msg = capture(slot)
+    extra = purge_old(now.date())
+    return f"{msg}；{extra}" if extra else msg
+
+
+def main() -> None:
+    load_env()
+    init_db()
+    args = sys.argv[1:]
+    try:
+        if "--plan" in args:
+            for i, t in enumerate(plan(date.today())):
+                print(i, t.strftime("%H:%M"))
+            return
+        msg = capture(-1) if "--now" in args else run_once()
+        if msg:
+            log(msg)
+    except Exception as e:                              # noqa: BLE001
+        log(f"監視器截圖失敗：{e}")
+
+
+if __name__ == "__main__":
+    main()

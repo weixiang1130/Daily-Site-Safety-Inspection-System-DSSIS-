@@ -569,6 +569,70 @@ class PlannedTask(Base):
     )
 
 
+# ---------------------------------------------------------------------------
+# 監視器隨機截圖與 AI 危害辨識（見 docs/監視器危害辨識.md）
+#
+# 三張表分開：截圖（事實）／辨識（某一版判讀規則對某張圖的判讀）／危害（逐項）。
+# 判讀規則改版時可以對同一批舊圖重跑，不必重新截圖；舊判讀保留對照。
+# 這是「AI 初判紀錄」，刻意不寫進 findings（缺失）——缺失要有人到場確認、
+# 有責任廠商與改善追蹤，AI 看一張圖給不出這些（2026-10-30 檢討會：AI 看照片
+# 辨識缺失是構想、非本階段）。要轉成缺失由安衛人員看過後自己開單。
+# ---------------------------------------------------------------------------
+class CctvSnapshot(Base):
+    __tablename__ = "cctv_snapshots"
+    id = Column(Integer, primary_key=True)
+    site_code = Column(Unicode(32), nullable=False)
+    camera = Column(Unicode(32), nullable=False)      # 「主機名-頻道」，如 A-9；不存 IP
+    camera_label = Column(Unicode(64))                # 畫面位置說明（設定檔有填才有）
+    slot = Column(Integer, nullable=False)            # 當天第幾個隨機時段（0 起算）
+    taken_at = Column(DateTime, nullable=False)       # 台北時間
+    file_path = Column(Unicode(260), nullable=False)  # 相對 uploads/ 的路徑
+    bytes = Column(Integer)
+    sha256 = Column(Unicode(64))
+    created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint("site_code", "camera", "taken_at", name="uq_cctv_snap"),
+        Index("ix_cctv_snap_site_time", "site_code", "taken_at"),
+    )
+
+
+class CctvHazardReview(Base):
+    __tablename__ = "cctv_hazard_reviews"
+    id = Column(Integer, primary_key=True)
+    snapshot_id = Column(Integer, ForeignKey("cctv_snapshots.id"), nullable=False)
+    prompt_version = Column(Unicode(16), nullable=False)  # 判讀規則版本（cctv_review.PROMPT_VERSION）
+    reviewer = Column(Unicode(64))                  # 判讀的模型名稱
+    reviewed_at = Column(DateTime, default=datetime.now)
+    usable = Column(Boolean, nullable=False, default=True)  # 畫面看不清／被遮／夜間＝False
+    scene = Column(UnicodeText)                     # 畫面描述
+    work_items = Column(UnicodeText)                # 推定正在進行的工項
+    people_count = Column(Integer)                  # 畫面中可辨識的人數
+    risk_level = Column(Integer)                    # 0 無明顯危害、1 低、2 中、3 高
+    work_context = Column(UnicodeText)              # 當時餵給判讀的出工回報摘要（可重現）
+    result_json = Column(UnicodeText)               # 判讀原始輸出
+
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", "prompt_version", name="uq_cctv_review"),
+    )
+
+
+class CctvHazardFinding(Base):
+    __tablename__ = "cctv_hazard_findings"
+    id = Column(Integer, primary_key=True)
+    review_id = Column(Integer, ForeignKey("cctv_hazard_reviews.id"), nullable=False)
+    category = Column(Unicode(16), nullable=False)  # work_hazards.GUIDE 的危害類別
+    severity = Column(Integer, nullable=False)      # 1 低、2 中、3 高
+    description = Column(UnicodeText, nullable=False)  # 看到什麼（具體）
+    location = Column(Unicode(128))                 # 畫面中的位置，如「左下鋼梁堆置處」
+    suggestion = Column(UnicodeText)                # 建議作為
+    basis = Column(Unicode(255))                    # 法規依據，由類別對照 GUIDE 帶出，不由模型自填
+
+    __table_args__ = (
+        Index("ix_cctv_finding_review", "review_id"),
+    )
+
+
 def _add_missing_columns():
     """替既有資料表補上模型有、資料庫還沒有的欄位。
 
