@@ -193,9 +193,11 @@ function bars(id, rows) {
   show('cctvLink', brand.cctv_hazards);
   show('monGroup', brand.war_room || brand.cctv_hazards);
   show('worklogLink', brand.worklog_db && ['admin', 'manager', 'safety'].includes(me.role));
-  show('adminLink', me.role === 'admin');
+  // 系統管理的 API 只在雲端：地端送 admin_page=false 就不顯示入口
+  const adminOk = me.role === 'admin' && brand.admin_page !== false;
+  show('adminLink', adminOk);
   show('adminGroup', brand.war_room || (brand.worklog_db && ['admin', 'manager', 'safety'].includes(me.role))
-                     || me.role === 'admin');
+                     || adminOk);
   // 現場監控那組不顯示時，章節編號往前補
   if (!(brand.war_room || brand.cctv_hazards)) {
     document.getElementById('findChapter').textContent = '02';

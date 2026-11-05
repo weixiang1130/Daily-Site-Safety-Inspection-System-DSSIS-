@@ -98,6 +98,9 @@ BRANDING = {
     "wallboard": False,
     # 監視器危害主畫面（app/cctv_hazards.py）：有設定隨機截圖才在首頁顯示入口
     "cctv_hazards": bool(os.environ.get("CCTV_SNAP_SOURCES", "").strip()),
+    # 系統管理（工地／廠商／密碼）的 /api/admin/* 只有雲端有：地端首頁不顯示入口，
+    # 免得點進去一直停在「載入中」。雲端不送這個旗標，入口照舊。
+    "admin_page": False,
 }
 
 # 戰情室大螢幕是否免登入。放在公司內網時可設為 true（大螢幕不必有人登入）；
@@ -915,31 +918,6 @@ def cctv_hazards_overview(request: Request, day: Optional[str] = None,
         raise HTTPException(status_code=400, detail="日期格式應為 YYYY-MM-DD")
     wl, _ = worklog_section(db, d)
     return cctv_hazards.overview(db, d, hazards_section(wl))
-
-
-@app.get("/api/cctv/live/{camera}")
-def cctv_live(camera: str, request: Request):
-    """即時監看用：隨機截圖設定中的畫面，即時取一張（伺服器端快取 3 秒）。"""
-    _cctv_gate(request)
-    try:
-        data, at = cctv.live_snapshot(camera)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:                              # noqa: BLE001
-        # 例外原文可能含主機位址，只進伺服器記錄
-        print(f"[cctv] 即時畫面 {camera} 取像失敗：{e}")
-        raise HTTPException(status_code=503, detail="取像失敗，請查看伺服器記錄")
-    return Response(content=data, media_type="image/jpeg", headers={
-        "Cache-Control": "no-store",
-        # 前端據此顯示「幾秒前」，看得出畫面是不是卡住了
-        "X-Captured-At": datetime.fromtimestamp(at).isoformat(timespec="seconds"),
-    })
-
-
-@app.get("/api/cctv/live-cameras")
-def cctv_live_cameras(request: Request):
-    _cctv_gate(request)
-    return {"cameras": cctv.snap_cameras()}
 
 
 @app.get("/api/cctv-hazards/snapshot/{snapshot_id}")

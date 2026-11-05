@@ -22,6 +22,18 @@
   .cc-done li { margin-bottom:4px; }
   .tag.cctv { background:var(--accent-subtle, #e8eef7); color:var(--text-primary); }
   @media (max-width:600px) { .cc-grid { grid-template-columns:1fr; } .cc-item { grid-template-columns:1fr; } }
+  /* 本頁放大查核：大圖＋完整判讀＋直接確認／排除，不必跳到監視器頁再回來 */
+  .cc-view { max-width:min(1280px, calc(100vw - 32px)); width:100%; padding:0; }
+  .cc-view .cv-body { display:grid; grid-template-columns:minmax(0,3fr) minmax(320px,2fr); }
+  .cc-view .cv-img { background:#000; display:flex; align-items:center; }
+  .cc-view .cv-img img { width:100%; height:auto; display:block; }
+  .cc-view .cv-info { padding:var(--sp-4) var(--sp-5); font-size:var(--fs-sm); max-height:80vh; overflow:auto; }
+  .cc-view .cv-info h2 { margin:0 0 var(--sp-2); font-size:var(--fs-h3); }
+  .cc-view .cv-info p { margin:6px 0; }
+  .cc-view .cv-info .muted { font-size:var(--fs-xs); }
+  .cc-view .cv-nav { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:var(--sp-3); }
+  .cc-view .cc-btns { margin-top:var(--sp-4); }
+  @media (max-width:900px) { .cc-view .cv-body { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -83,6 +95,29 @@
     <div id="list">載入中…</div>
   </div>
 </div>
+
+<!-- 監視器初判：本頁放大查核（大圖＋判讀內容＋確認／排除） -->
+<dialog class="fx-dialog cc-view" id="cvDlg" data-nodraft>
+  <div class="cv-body">
+    <div class="cv-img"><img id="cvImg" alt="監視器判讀截圖"></div>
+    <div class="cv-info">
+      <div class="cv-nav">
+        <span class="muted" id="cvPos"></span>
+        <span>
+          <button class="ghost" type="button" id="cvPrev" title="上一項">‹ 上一項</button>
+          <button class="ghost" type="button" id="cvNext" title="下一項">下一項 ›</button>
+          <button class="ghost" type="button" id="cvClose">關閉</button>
+        </span>
+      </div>
+      <div id="cvInfo"></div>
+      <div class="cc-btns">
+        <button type="button" id="cvConfirm">確認屬實・開立缺失</button>
+        <button class="ghost" type="button" id="cvDismiss">排除</button>
+        <a id="cvReport" target="_blank" rel="noopener"><button class="ghost" type="button">查核單</button></a>
+      </div>
+    </div>
+  </div>
+</dialog>
 
 <!-- 監視器初判確認屬實：開立缺失 -->
 <dialog class="fx-dialog" id="ccDlg" data-nodraft>
@@ -317,7 +352,7 @@ async function loadCctv() {
   document.getElementById('ccList').innerHTML = d.pending.length ? d.pending.map(x => `
     <div class="cc-item">
       <img src="/api/cctv-hazards/annotated/${x.snapshot_id}?f=${x.id}" alt="監視器截圖" loading="lazy"
-           onclick="window.open('/static/cctv-hazards.html?snap=${x.snapshot_id}', '_blank')" title="點開看大圖與其他項目">
+           onclick="openCv(${x.id})" title="點開放大查核">
       <div>
         <div class="meta">${esc(x.taken_at)}・${esc(x.label || x.camera)}（${esc(x.camera)}）・標號 ${x.no}</div>
         <p><span class="cc-sev s${x.severity}">${SEV_TEXT[x.severity]}</span><b>${esc(x.category)}</b>${x.location ? '〔' + esc(x.location) + '〕' : ''}</p>
@@ -339,6 +374,55 @@ async function loadCctv() {
 }
 
 const ccWhat = x => `${x.taken_at} ${x.label || x.camera}・${x.category}：${x.description}`;
+
+// 本頁放大查核：看大圖與完整判讀，直接確認或排除；可上下切換待查核項目
+let cvId = null;
+function openCv(id) {
+  const ids = [...CC.keys()];
+  if (!ids.length) { document.getElementById('cvDlg').close(); return; }
+  if (!CC.has(id)) id = ids[0];
+  cvId = id;
+  const x = CC.get(id), i = ids.indexOf(id);
+  document.getElementById('cvImg').src = `/api/cctv-hazards/annotated/${x.snapshot_id}?f=${x.id}`;
+  document.getElementById('cvPos').textContent = `待查核 ${i + 1}／${ids.length}`;
+  document.getElementById('cvPrev').disabled = i === 0;
+  document.getElementById('cvNext').disabled = i === ids.length - 1;
+  document.getElementById('cvReport').href = `/api/cctv-hazards/finding/${x.id}/report.pdf`;
+  document.getElementById('cvInfo').innerHTML = `
+    <h2><span class="cc-sev s${x.severity}">${SEV_TEXT[x.severity]}</span>${esc(x.category)}</h2>
+    <p class="muted">${esc(x.taken_at)}・${esc(x.label || x.camera)}（${esc(x.camera)}）・標號 ${x.no}${x.total > 1 ? `／共 ${x.total} 項` : ''}
+      ${x.people_count != null ? `・畫面約 ${x.people_count} 人` : ''}</p>
+    ${x.location ? `<p><b>位置：</b>${esc(x.location)}</p>` : ''}
+    <p><b>狀況：</b>${esc(x.description)}</p>
+    ${x.suggestion ? `<p><b>建議：</b>${esc(x.suggestion)}</p>` : ''}
+    ${x.basis ? `<p class="muted">依據：${esc(x.basis)}</p>` : ''}
+    ${x.work_items ? `<p class="muted">推定工項：${esc(x.work_items)}</p>` : ''}
+    ${x.scene ? `<p class="muted">畫面描述：${esc(x.scene)}</p>` : ''}
+    <p class="muted">初判結果，請到現場確認後再開立缺失或排除。</p>`;
+  const dlg = document.getElementById('cvDlg');
+  if (!dlg.open) dlg.showModal();
+}
+const cvStep = d => { const ids = [...CC.keys()]; const i = ids.indexOf(cvId) + d; if (ids[i] != null) openCv(ids[i]); };
+document.getElementById('cvPrev').onclick = () => cvStep(-1);
+document.getElementById('cvNext').onclick = () => cvStep(1);
+document.getElementById('cvClose').onclick = () => document.getElementById('cvDlg').close();
+document.getElementById('cvDlg').addEventListener('keydown', ev => {
+  if (document.getElementById('ccDlg').open || document.getElementById('cxDlg').open) return;
+  if (ev.key === 'ArrowLeft') cvStep(-1);
+  if (ev.key === 'ArrowRight') cvStep(1);
+});
+document.getElementById('cvConfirm').onclick = () => openCc(cvId);
+document.getElementById('cvDismiss').onclick = () => openCx(cvId);
+
+// 確認或排除送出後：放大視窗還開著就接著看下一項，處理完最後一項自動關閉
+async function afterCcDone() {
+  const ids = [...CC.keys()];
+  const nextId = ids[ids.indexOf(ccId) + 1] ?? ids[ids.indexOf(ccId) - 1];
+  await loadCctv();
+  const dlg = document.getElementById('cvDlg');
+  if (!dlg.open) return;
+  if (CC.size) openCv(CC.has(nextId) ? nextId : [...CC.keys()][0]); else dlg.close();
+}
 
 async function openCc(id) {
   const x = CC.get(id);
@@ -375,7 +459,7 @@ document.getElementById('ccSend').onclick = async () => {
     });
     document.getElementById('ccDlg').close();
     toast(`已開立缺失 ${r.no}`);
-    load(); loadCctv();
+    load(); afterCcDone();
   } catch (e) { toast('開立失敗：' + e.message); }
 };
 
@@ -400,7 +484,7 @@ document.getElementById('cxSend').onclick = async () => {
     await API.post(`/api/cctv-hazards/finding/${ccId}/dismiss`, { checker_name: checker, reason });
     document.getElementById('cxDlg').close();
     toast('已排除');
-    loadCctv();
+    afterCcDone();
   } catch (e) { toast('送出失敗：' + e.message); }
 };
 </script>

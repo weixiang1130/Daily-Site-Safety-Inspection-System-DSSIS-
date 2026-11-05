@@ -242,8 +242,12 @@ def alerts(db: Session, site_id: Optional[int] = None, min_severity: int = 2,
         for n, f in enumerate(fs, start=1):
             if f.severity < min_severity or f.id in done or (cam, f.category) in open_keys:
                 continue
+            # 畫面描述、推定工項、人數一起帶：缺失清單在本頁放大查核時要看，
+            # 不必再跳到監視器頁
             hit.append(dict(_finding_dict(f), no=n, camera=cam, label=label,
-                            snapshot_id=s.id, taken_at=s.taken_at.strftime("%H:%M")))
+                            snapshot_id=s.id, taken_at=s.taken_at.strftime("%H:%M"),
+                            scene=rv.scene, work_items=rv.work_items,
+                            people_count=rv.people_count, total=len(fs)))
         if hit:
             items += hit
             shots.append({"snapshot_id": s.id, "camera": cam, "label": label,
