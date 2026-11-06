@@ -43,7 +43,7 @@
     <h2>資料概況</h2>
     <div class="stats" id="stats"><p class="muted">載入中…</p></div>
     <div class="table-scroll"><table class="site-table" id="siteTable" hidden>
-      <thead><tr><th>工地</th><th>回報筆數</th><th>累計人日</th><th>資料期間</th></tr></thead>
+      <thead><tr><th>工地</th><th class="amt">回報筆數</th><th class="amt">累計人日</th><th>資料期間</th></tr></thead>
       <tbody></tbody></table></div>
     <p class="muted" id="statsNote" style="margin-top:var(--sp-3)"></p>
   </div>
@@ -74,7 +74,7 @@
       清空即取消歸類。作業項目可歸成「（作業分派）」之類的名稱，分析時再排除。</p>
     <div class="table-scroll">
       <table class="alias-table">
-        <thead><tr><th>工種（原寫法）</th><th>歸類</th><th>回報筆數</th><th>累計人日</th><th>期間</th></tr></thead>
+        <thead><tr><th>工種（原寫法）</th><th>歸類</th><th class="amt">回報筆數</th><th class="amt">累計人日</th><th>期間</th></tr></thead>
         <tbody id="aliases"><tr><td colspan="5" class="muted">載入中…</td></tr></tbody>
       </table>
     </div>
@@ -122,7 +122,7 @@ async function loadStats() {
     if (sites.length) {
       const t = document.getElementById('siteTable');
       t.tBodies[0].innerHTML = sites.map(x => `<tr><td>${esc(x.name)}（${esc(x.code)}）</td>
-        <td class="num">${x.reports.toLocaleString()}</td><td class="num">${x.mandays.toLocaleString()}</td>
+        <td class="num amt">${x.reports.toLocaleString()}</td><td class="num amt">${x.mandays.toLocaleString()}</td>
         <td>${esc(x.first_date)} ～ ${esc(x.last_date)}</td></tr>`).join('');
       t.hidden = sites.length < 2;           // 只有一個工地時與上方總計重複，不顯示
       document.getElementById('site').insertAdjacentHTML('beforeend',
@@ -161,7 +161,7 @@ async function loadAliases() {
   body.innerHTML = rows.map(r => `<tr data-trade="${esc(r.trade)}" data-orig="${esc(r.trade_group || '')}">
     <td>${esc(r.trade)}</td>
     <td><input type="text" value="${esc(r.trade_group || '')}" placeholder="${esc(r.trade)}" maxlength="32" ${CAN_EDIT ? '' : 'disabled'}></td>
-    <td class="num">${r.reports}</td><td class="num">${r.mandays}</td>
+    <td class="num amt">${r.reports}</td><td class="num amt">${r.mandays}</td>
     <td>${esc(r.first_date)} ～ ${esc(r.last_date)}</td></tr>`).join('');
   body.querySelectorAll('input').forEach(inp => inp.oninput = markChanged);
   if (!CAN_EDIT) document.getElementById('aliasState').textContent = '僅管理員或主管可修改歸類';

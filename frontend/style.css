@@ -14,8 +14,8 @@
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  padding: var(--sp-2) var(--sp-5);
-  min-height: 60px;
+  padding: 10px var(--sp-5);
+  min-height: 66px;
   box-sizing: border-box;
   background: var(--bg-topbar);
   color: #fff;
@@ -36,18 +36,18 @@
 .brand .logo .logo-mark { height: 36px; padding: 2px; background: #fff; border-radius: 50%; }
 .brand .logo .logo-word { height: 32px; }
 .brand .org {
-  font-family: var(--font-cjk);
-  font-size: var(--fs-h3);
+  font-family: var(--font-heading);
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: var(--ls-wide);
+  letter-spacing: -0.02em;
   white-space: nowrap;
 }
-.brand .sep { width: 1px; height: 26px; background: rgba(255, 255, 255, .45); flex: none; }
+.brand .sep { width: 1px; height: 26px; background: rgba(255, 255, 255, .28); flex: none; }
 .brand .name {
-  font-family: var(--font-cjk);
-  font-size: var(--fs-h3);
+  font-family: var(--font-heading);
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: var(--ls-wide);
+  letter-spacing: -0.02em;
   color: #fff;
   white-space: nowrap;
   overflow: hidden;
@@ -57,10 +57,11 @@
 .topbar .spacer { flex: 1; }
 .topbar .who {
   font-size: var(--fs-sm);
-  color: rgba(255, 255, 255, .78);
+  font-weight: 700;
+  color: #fff;
   white-space: nowrap;
 }
-.topbar button.ghost { color: #fff; border-color: rgba(255, 255, 255, .45); }
+.topbar button.ghost { color: #fff; border-color: rgba(255, 255, 255, .35); }
 .topbar button.ghost:hover { background: rgba(255, 255, 255, .12); border-color: #fff; }
 .topbar button:focus-visible, .brand a.home:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
@@ -71,27 +72,27 @@
   z-index: 1;
   max-width: 1640px;
   margin: 0 auto;
-  padding: var(--sp-6) var(--sp-5) var(--sp-9);
+  padding: 18px var(--sp-5) 60px;
 }
 .wrap.full { max-width: none; padding-left: clamp(16px, 2.5vw, 40px); padding-right: clamp(16px, 2.5vw, 40px); }
 
 /* 頁面標題區：大留白、左對齊 */
-.page-head { margin-bottom: var(--sp-6); }
+.page-head { margin-bottom: 14px; }
 .page-head .eyebrow {
-  font-family: var(--font-heading);
   font-size: var(--fs-xs);
+  font-weight: 700;
   letter-spacing: var(--ls-label);
-  text-transform: uppercase;
   color: var(--text-muted);
-  margin-bottom: var(--sp-2);
+  margin-bottom: var(--sp-1);
 }
 .page-head h1 {
   margin: 0;
-  font-family: var(--font-cjk);
+  font-family: var(--font-heading);
   font-size: var(--fs-h1);
   font-weight: 700;
   line-height: var(--lh-tight);
-  letter-spacing: var(--ls-wide);
+  letter-spacing: -0.02em;
+  color: var(--slate-800);
 }
 .page-head .lede {
   margin: var(--sp-3) 0 0;
@@ -107,43 +108,40 @@
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
-  padding: var(--sp-5);
-  margin-bottom: var(--sp-5);
+  padding: 14px var(--sp-4);
+  margin-bottom: 14px;
 }
 
+/* 區塊標題：前面加 ▎（幾何標記，取代圖示） */
 .card h2 {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin: 0 0 var(--sp-4);
-  font-family: var(--font-cjk);
+  margin: 0 0 var(--sp-3);
+  font-family: var(--font-heading);
   font-size: var(--fs-h2);
   font-weight: 700;
-  letter-spacing: var(--ls-wide);
+  letter-spacing: -0.02em;
+  color: var(--slate-800);
 }
 .card h2::before {
-  content: "";
-  width: 3px;
-  align-self: stretch;
-  min-height: 18px;
-  background: var(--accent);
+  content: "\258E";
+  color: var(--slate-700);
+  font-weight: 400;
+  margin-right: 6px;
   flex: none;
 }
 .card h3 {
-  margin: var(--sp-5) 0 var(--sp-2);
-  font-family: var(--font-heading);
-  font-size: var(--fs-xs);
-  letter-spacing: var(--ls-label);
-  text-transform: uppercase;
-  color: var(--text-muted);
-  font-weight: 500;
+  margin: var(--sp-4) 0 var(--sp-2);
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--slate-800);
 }
 
 /* 卡片內的章節編號 */
 .card .chapter {
   font-family: var(--font-mono);
-  font-size: var(--fs-display);
+  font-size: 22px;
+  font-weight: 500;
   line-height: 1;
   color: var(--sand-300);
   float: right;
@@ -155,13 +153,11 @@
    --------------------------------------------------------------------------- */
 label {
   display: block;
-  font-family: var(--font-heading);
   font-size: var(--fs-xs);
+  font-weight: 700;
   letter-spacing: var(--ls-label);
-  text-transform: uppercase;
-  color: var(--text-muted);
-  margin: var(--sp-4) 0 var(--sp-2);
-  font-weight: 500;
+  color: var(--text-secondary);
+  margin: var(--sp-3) 0 3px;
 }
 
 input, select, textarea, button { font-family: inherit; font-size: var(--fs-body); }
@@ -169,8 +165,8 @@ input, select, textarea, button { font-family: inherit; font-size: var(--fs-body
 input[type=text], input[type=password], input[type=date], input[type=number],
 select, textarea {
   width: 100%;
-  padding: 11px var(--sp-3);
-  border: 1px solid var(--border-strong);
+  padding: 7px 10px;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
   color: var(--text-primary);
@@ -180,19 +176,18 @@ textarea { min-height: 96px; resize: vertical; line-height: var(--lh-body); }
 
 input:focus, select:focus, textarea:focus {
   outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-subtle);
+  border-color: var(--slate-500);
+  box-shadow: 0 0 0 3px var(--slate-100);
 }
 
 button {
-  padding: 11px var(--sp-5);
-  border: 1px solid var(--accent);
+  padding: 10px 20px;
+  border: 1.5px solid var(--accent);
   border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--text-inverse);
-  font-family: var(--font-cjk);
-  font-weight: 500;
-  letter-spacing: var(--ls-wide);
+  font-family: var(--font-body);
+  font-weight: 700;
   cursor: pointer;
   transition: background var(--ease), border-color var(--ease), color var(--ease);
 }
@@ -200,13 +195,18 @@ button:hover { background: var(--accent-hover); border-color: var(--accent-hover
 
 button.ghost {
   background: transparent;
-  color: var(--text-accent);
+  color: var(--text-secondary);
   border-color: var(--border-strong);
 }
-button.ghost:hover { background: var(--accent-subtle); border-color: var(--accent); }
+button.ghost:hover { background: transparent; color: var(--slate-800); border-color: var(--slate-500); }
+/* 次要按鈕：淡藍底＋板岩藍框 */
+button.secondary { background: var(--slate-100); color: var(--slate-800); border-color: var(--slate-500); }
+button.secondary:hover { background: var(--slate-200); border-color: var(--slate-600); }
 
-button.danger { background: var(--critical-600); border-color: var(--critical-600); }
-button:disabled { opacity: .4; cursor: not-allowed; }
+/* 危險按鈕：白底紅字紅框，hover 轉實心 */
+button.danger { background: #fff; color: var(--critical-600); border-color: var(--critical-600); }
+button.danger:hover { background: var(--critical-600); color: #fff; border-color: var(--critical-600); }
+button:disabled { opacity: .45; cursor: default; }
 
 .row { display: flex; gap: var(--sp-3); flex-wrap: wrap; }
 .row > * { flex: 1; min-width: 150px; }
@@ -224,17 +224,15 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   margin: var(--sp-6) 0 var(--sp-3);
   padding-bottom: var(--sp-2);
   border-bottom: 1px solid var(--border);
-  font-family: var(--font-cjk);
-  font-size: var(--fs-h3);
-  font-weight: 700;
-  letter-spacing: var(--ls-wide);
-  color: var(--text-primary);
+  font-family: var(--font-heading);
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--slate-800);
 }
 .cat-head::before {
-  content: "";
-  width: 3px;
-  height: 14px;
-  background: var(--accent);
+  content: "\258E";
+  color: var(--slate-700);
+  font-weight: 400;
   flex: none;
 }
 
@@ -297,10 +295,10 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .disp label.chk {
   display: flex; align-items: center; gap: 6px; margin: 0;
   padding: 8px var(--sp-3); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-  font-family: var(--font-cjk); font-size: var(--fs-sm); letter-spacing: 0; text-transform: none;
-  color: var(--text-secondary); cursor: pointer;
+  font-size: 14px; font-weight: 400; letter-spacing: 0;
+  color: var(--text-secondary); cursor: pointer; border-radius: var(--radius-pill);
 }
-.disp label.chk:has(input:checked) { border-color: var(--accent); background: var(--accent-subtle); color: var(--text-primary); }
+.disp label.chk:has(input:checked) { border-color: var(--slate-600); background: var(--slate-600); color: #fff; font-weight: 700; }
 .disp input { width: auto; margin: 0; }
 
 /* 簽名格 */
@@ -351,7 +349,7 @@ table.grid-fixed .tag { white-space: nowrap; }
 .combo-menu {
   position: absolute; z-index: 60; max-height: 280px; max-width: min(420px, calc(100vw - 16px));
   overflow-y: auto; background: var(--bg-surface); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm); box-shadow: 0 6px 18px rgba(0, 0, 0, .14);
+  border-radius: var(--radius-sm); box-shadow: var(--shadow);
 }
 .combo-item {
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
@@ -384,13 +382,15 @@ button.combo-x:hover { background: var(--critical-100); color: var(--critical-60
 .draft-state { font-size: var(--fs-xs); color: var(--text-muted); }
 
 /* 缺失清單：改善回報／覆驗 */
-.fx-dialog { max-width: 560px; width: calc(100% - 32px); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm); padding: var(--sp-5); background: var(--bg-surface); color: var(--text-primary); }
-.fx-dialog::backdrop { background: rgba(0, 0, 0, .35); }
+.fx-dialog { max-width: 560px; width: calc(100% - 32px); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 22px 26px; background: var(--bg-surface); color: var(--text-primary);
+  box-shadow: var(--shadow-lg); }
+.fx-dialog::backdrop { background: rgba(26, 37, 54, .6); }
+.fx-dialog h2 { font-size: 19px; }
 .fx-dialog h2 { margin-top: 0; }
 .review-note { white-space: pre-line; font-size: var(--fs-xs); color: var(--critical-600); margin-top: 4px; }
 .act-btns { display: flex; flex-wrap: wrap; gap: 6px; }
-.act-btns button { padding: 6px 10px; font-size: var(--fs-sm); white-space: nowrap; }
+.act-btns button { padding: 5px 12px; font-size: 12.5px; white-space: nowrap; }
 
 /* ---------------------------------------------------------------------------
    簽名
@@ -425,7 +425,7 @@ button.combo-x:hover { background: var(--critical-100); color: var(--critical-60
   color: var(--text-secondary);
   white-space: nowrap;
 }
-.progress .bar { flex: 1; height: 4px; background: var(--sand-200); }
+.progress .bar { flex: 1; height: 6px; background: var(--bg-sunken); border-radius: 2px; overflow: hidden; }
 .progress .bar span {
   display: block; height: 100%;
   background: var(--accent);
@@ -437,41 +437,46 @@ button.combo-x:hover { background: var(--critical-100); color: var(--critical-60
    --------------------------------------------------------------------------- */
 .table-scroll { overflow-x: auto; }
 
-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-table); }
 th, td {
-  padding: var(--sp-3);
+  padding: 9px 10px;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
 }
+td { font-variant-numeric: tabular-nums; }
+/* 表頭：暖灰底、板岩藍粗字（不用藍色實心） */
 th {
-  font-family: var(--font-heading);
-  font-size: var(--fs-xs);
-  font-weight: 500;
+  background: var(--bg-sunken);
+  font-weight: 700;
   letter-spacing: var(--ls-label);
-  text-transform: uppercase;
-  color: var(--text-muted);
+  color: var(--slate-800);
   border-bottom: 1px solid var(--border-strong);
   white-space: nowrap;
 }
 tbody tr { transition: background var(--ease); }
-tbody tr:hover { background: var(--bg-sunken); }
+tbody tr:hover { background: var(--bg-canvas); }
+/* .num＝等寬字（日期、代碼、數量都用）；.amt＝數量欄，靠右對齊才比得出大小 */
 td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+td.amt, th.amt { text-align: right; }
 
+/* 狀態標籤：膠囊、淡底＋深字，一定有文字（顏色不是唯一線索） */
 .tag {
   display: inline-block;
-  padding: 2px var(--sp-2);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-heading);
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
-  letter-spacing: var(--ls-wide);
-  font-weight: 500;
+  font-weight: 700;
+  line-height: 1.5;
   white-space: nowrap;
 }
 .tag.open     { background: var(--critical-100); color: var(--critical-600); }
 .tag.fixed    { background: var(--warn-100);     color: var(--warn-600); }
 .tag.closed   { background: var(--ok-100);       color: var(--ok-600); }
 .tag.overdue  { background: var(--critical-600); color: #fff; }
+.tag.ok   { background: var(--ok-100);       color: var(--ok-600); }
+.tag.warn { background: var(--warn-100);     color: var(--warn-600); }
+.tag.bad  { background: var(--critical-100); color: var(--critical-600); }
 
 .toast {
   position: fixed;
@@ -479,17 +484,17 @@ td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
   bottom: var(--sp-6);
   transform: translateX(-50%);
   z-index: 90;
-  padding: var(--sp-3) var(--sp-5);
+  padding: 12px 22px;
   background: var(--slate-800);
-  color: var(--sand-50);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  letter-spacing: var(--ls-wide);
-  box-shadow: var(--shadow-lg);
+  color: #fff;
+  border-radius: var(--radius-pill);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: var(--shadow-toast);
   animation: fade-up var(--ease-slow) ease both;
 }
 @keyframes fade-up {
-  from { opacity: 0; transform: translate(-50%, 8px); }
+  from { opacity: 0; transform: translate(-50%, 4px); }
   to   { opacity: 1; transform: translate(-50%, 0); }
 }
 
@@ -502,57 +507,50 @@ td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
    單一頁面的區塊裡。
    --------------------------------------------------------------------------- */
 
-.grid { display: grid; gap: var(--sp-4); }
-.kpis { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.grid { display: grid; gap: var(--sp-3); }
+.kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 
 .panel {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: var(--sp-4) var(--sp-5);
+  padding: 14px var(--sp-4);
 }
 .panel > h3 {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin: 0 0 var(--sp-4);
-  font-family: var(--font-heading);
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  letter-spacing: var(--ls-label);
-  text-transform: uppercase;
-  color: var(--text-secondary);
+  margin: 0 0 var(--sp-3);
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--slate-800);
 }
 .panel > h3::before {
-  content: "";
-  width: 3px; height: 12px;
-  background: var(--accent);
+  content: "\258E";
+  color: var(--slate-700);
+  font-weight: 400;
+  margin-right: 4px;
   flex: none;
 }
 
-.kpi { padding: var(--sp-5) var(--sp-4); }
+/* 數字卡：數字最大最粗，標籤在下方變小變淡；警示時只有數字變色 */
+.kpi { padding: var(--sp-4); }
 .kpi .n {
   font-family: var(--font-mono);
   font-size: var(--fs-metric);
-  font-weight: 500;
+  font-weight: 800;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
-  color: var(--text-primary);
+  color: var(--slate-700);
 }
 .kpi .l {
-  font-family: var(--font-heading);
-  font-size: var(--fs-xs);
-  letter-spacing: var(--ls-label);
-  text-transform: uppercase;
-  color: var(--text-muted);
-  margin-top: var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  margin-top: var(--sp-1);
 }
 .kpi.critical .n { color: var(--critical-600); }
 .kpi.warn .n     { color: var(--warn-600); }
 .kpi.ok .n       { color: var(--ok-600); }
 .kpi.accent .n   { color: var(--text-accent); }
-.kpi.critical { border-color: var(--critical-600); }
 
 /* 必填標記。兩張表單都用 <span class="req">＊</span> 標示唯一的必填欄位，
    但先前沒有任何規則，星號會以內文顏色顯示、看起來像標點。 */
@@ -580,14 +578,17 @@ td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
   font-family: var(--font-display);
   font-size: var(--fs-display);
   line-height: var(--lh-tight);
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--slate-800);
   margin: 0 0 var(--sp-2);
 }
 .auth-wrap .display-cjk {
-  font-family: var(--font-cjk);
+  font-family: var(--font-heading);
   font-size: 1.75rem;
   font-weight: 700;
-  letter-spacing: var(--ls-wide);
+  letter-spacing: -0.02em;
+  color: var(--slate-800);
   line-height: var(--lh-tight);
   margin: 0 0 var(--sp-6);
 }
@@ -623,7 +624,8 @@ table.rec-table .act-btns a { display: inline-flex; }
   .brand { gap: var(--sp-2); }
   .brand a.home { gap: var(--sp-2); }
   .brand .name { font-size: var(--fs-body); }
-  :root { --fs-display: 2rem; --fs-metric: 2.25rem; }
+  /* 手機輸入框維持 16px：小於 16px 時 iPhone 點下去會自動放大畫面 */
+  input, select, textarea { font-size: 16px; }
 }
 
 /* 自主檢查表：今日有回報的廠商，點一下帶入 */
