@@ -37,7 +37,7 @@
 .brand .logo .logo-word { height: 32px; }
 .brand .org {
   font-family: var(--font-heading);
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
   white-space: nowrap;
@@ -45,7 +45,7 @@
 .brand .sep { width: 1px; height: 26px; background: rgba(255, 255, 255, .28); flex: none; }
 .brand .name {
   font-family: var(--font-heading);
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: #fff;
@@ -132,7 +132,7 @@
 }
 .card h3 {
   margin: var(--sp-4) 0 var(--sp-2);
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 800;
   color: var(--slate-800);
 }
@@ -140,7 +140,7 @@
 /* 卡片內的章節編號 */
 .card .chapter {
   font-family: var(--font-mono);
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 500;
   line-height: 1;
   color: var(--sand-300);
@@ -225,7 +225,7 @@ button:disabled { opacity: .45; cursor: default; }
   padding-bottom: var(--sp-2);
   border-bottom: 1px solid var(--border);
   font-family: var(--font-heading);
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 800;
   color: var(--slate-800);
 }
@@ -295,7 +295,7 @@ button:disabled { opacity: .45; cursor: default; }
 .disp label.chk {
   display: flex; align-items: center; gap: 6px; margin: 0;
   padding: 8px var(--sp-3); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-  font-size: 14px; font-weight: 400; letter-spacing: 0;
+  font-size: 15px; font-weight: 400; letter-spacing: 0;
   color: var(--text-secondary); cursor: pointer; border-radius: var(--radius-pill);
 }
 .disp label.chk:has(input:checked) { border-color: var(--slate-600); background: var(--slate-600); color: #fff; font-weight: 700; }
@@ -386,11 +386,11 @@ button.combo-x:hover { background: var(--critical-100); color: var(--critical-60
   border-radius: var(--radius-sm); padding: 22px 26px; background: var(--bg-surface); color: var(--text-primary);
   box-shadow: var(--shadow-lg); }
 .fx-dialog::backdrop { background: rgba(26, 37, 54, .6); }
-.fx-dialog h2 { font-size: 19px; }
+.fx-dialog h2 { font-size: 22px; }
 .fx-dialog h2 { margin-top: 0; }
 .review-note { white-space: pre-line; font-size: var(--fs-xs); color: var(--critical-600); margin-top: 4px; }
 .act-btns { display: flex; flex-wrap: wrap; gap: 6px; }
-.act-btns button { padding: 5px 12px; font-size: 12.5px; white-space: nowrap; }
+.act-btns button { padding: 6px 12px; font-size: 14px; white-space: nowrap; }
 
 /* ---------------------------------------------------------------------------
    簽名
@@ -488,7 +488,7 @@ td.amt, th.amt { text-align: right; }
   background: var(--slate-800);
   color: #fff;
   border-radius: var(--radius-pill);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   box-shadow: var(--shadow-toast);
   animation: fade-up var(--ease-slow) ease both;
@@ -520,7 +520,7 @@ td.amt, th.amt { text-align: right; }
   display: flex;
   align-items: center;
   margin: 0 0 var(--sp-3);
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 800;
   color: var(--slate-800);
 }
@@ -585,7 +585,7 @@ td.amt, th.amt { text-align: right; }
 }
 .auth-wrap .display-cjk {
   font-family: var(--font-heading);
-  font-size: 1.75rem;
+  font-size: 2rem;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--slate-800);
@@ -594,7 +594,7 @@ td.amt, th.amt { text-align: right; }
 }
 
 /* 已填單據：工地 > 棟別 > 清單。手機改成一張一塊，操作鈕不用橫捲才看得到 */
-.rec-site { font-size: 1.125rem; margin: var(--sp-6) 0 var(--sp-3); padding-bottom: var(--sp-2); border-bottom: 2px solid var(--border-strong); }
+.rec-site { font-size: 1.25rem; margin: var(--sp-6) 0 var(--sp-3); padding-bottom: var(--sp-2); border-bottom: 2px solid var(--border-strong); }
 .rec-site:first-of-type { margin-top: var(--sp-3); }
 .card h3.rec-building { font-size: var(--fs-body); font-weight: 700; color: var(--text); letter-spacing: 0; text-transform: none; margin: var(--sp-4) 0 var(--sp-2); }
 .rec-site small, .rec-building small { font-weight: 400; color: var(--text-muted); }

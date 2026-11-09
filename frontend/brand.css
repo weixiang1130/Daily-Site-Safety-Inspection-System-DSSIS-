@@ -82,16 +82,17 @@
   --font-mono:    "DM Mono", "SF Mono", Consolas, monospace;
   --font-cjk:     var(--font-body);
 
-  /* 字級（根字級 16px）：內文 13～15px，不為了塞資料縮到 12px 以下 */
-  --fs-display: 1.75rem;   /* 28px 登入頁標題 */
-  --fs-h1:      1.1875rem; /* 19px 頁面標題 */
-  --fs-h2:      1.0625rem; /* 17px 區塊標題 */
-  --fs-h3:      0.9375rem; /* 15px 小標 */
-  --fs-body:    0.9375rem; /* 15px 輸入框、內文 */
-  --fs-sm:      0.8125rem; /* 13px 說明、次要資訊 */
-  --fs-table:   0.84375rem;/* 13.5px 表格內文 */
-  --fs-xs:      0.75rem;   /* 12px 欄位標籤、狀態標籤 */
-  --fs-metric:  1.75rem;   /* 28px KPI 數字 */
+  /* 字級（根字級 16px）。2026-11-06 依使用者回饋整體調大一級：
+     規範原值（內文 15／表格 13.5／標籤 12）在工地電腦與投影上偏小 */
+  --fs-display: 2rem;      /* 32px 登入頁標題 */
+  --fs-h1:      1.5rem;    /* 24px 頁面標題 */
+  --fs-h2:      1.25rem;   /* 20px 區塊標題 */
+  --fs-h3:      1.0625rem; /* 17px 小標 */
+  --fs-body:    1rem;      /* 16px 輸入框、內文 */
+  --fs-sm:      0.90625rem;/* 14.5px 說明、次要資訊 */
+  --fs-table:   0.9375rem; /* 15px 表格內文 */
+  --fs-xs:      0.8125rem; /* 13px 欄位標籤、狀態標籤 */
+  --fs-metric:  2.125rem;  /* 34px KPI 數字 */
 
   --lh-tight: 1.2;
   --lh-body:  1.5;

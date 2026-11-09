@@ -149,7 +149,7 @@ function renderGroups(rows) {
     ${[...list].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0])).map(([b, items]) => `
       <h3 class="rec-building">${esc(b)} <small>${items.length} 張</small></h3>
       <table class="rec-table">
-      <colgroup><col style="width:104px"><col><col style="width:84px"><col style="width:14%">
+      <colgroup><col style="width:120px"><col><col style="width:84px"><col style="width:14%">
         <col style="width:13%"><col style="width:76px"><col style="width:246px"></colgroup>
       <thead><tr><th>日期</th><th>單別／表單</th><th>填表人</th><th>地點</th><th>結果</th><th>狀態</th><th></th></tr></thead>
       <tbody>${items.map(({ r, i }) => row(r, i)).join('')}</tbody></table>`).join('')}`).join('');
