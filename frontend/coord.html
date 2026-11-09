@@ -111,7 +111,7 @@ const hazardOptions = HAZARDS.map(h => `<option value="${h[0]}">${h[1]}</option>
     buildingOptions(bList, recallBuilding(bList));
   // 用 recorder 這個角色的鍵，不要沿用檢查人員的——兩者常常不是同一個人，
   // 預先填錯的名字會一路進到簽核存查的 PDF。
-  document.getElementById('recorder').value = recallName('recorder');
+  document.getElementById('recorder').value = defaultName('recorder');
   document.getElementById('mdate').value = today();
   document.getElementById('wdate').value = today();
   await Promise.all([loadVendorHints(document.getElementById('site').value), loadDayLog(),

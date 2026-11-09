@@ -502,7 +502,7 @@ async function openCc(id) {
   if (!x) return;
   ccId = id;
   document.getElementById('ccWhat').textContent = ccWhat(x);
-  document.getElementById('ccChecker').value = recallName('checker');
+  document.getElementById('ccChecker').value = defaultName('checker');
   document.getElementById('ccSev').value = x.finding_severity || 'major';
   document.getElementById('ccVendor').value = '';
   document.getElementById('ccPerson').value = '';
@@ -563,7 +563,7 @@ function openCx(id) {
   if (!x) return;
   ccId = id;
   document.getElementById('cxWhat').textContent = ccWhat(x);
-  document.getElementById('cxChecker').value = recallName('checker');
+  document.getElementById('cxChecker').value = defaultName('checker');
   document.getElementById('cxReason').value = '';
   document.getElementById('cxQuick').innerHTML = CX_QUICK.map(t =>
     `<button class="ghost" type="button" data-reason="${t}">${t}</button>`).join('');

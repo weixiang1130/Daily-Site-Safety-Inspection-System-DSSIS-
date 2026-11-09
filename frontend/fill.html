@@ -114,7 +114,7 @@ const hazardOptions = HAZARDS.map(h => `<option value="${h[0]}">${h[1]}</option>
   const bList = buildingList(brand);
   document.getElementById('building').innerHTML =
     buildingOptions(bList, recallBuilding(bList));
-  document.getElementById('inspector').value = recallName('inspector');
+  document.getElementById('inspector').value = defaultName('inspector');
   document.getElementById('form').innerHTML =
     forms.map(f => `<option value="${f.form_code}">${esc(f.title)}（${f.item_count} 項）</option>`).join('');
   document.getElementById('date').value = today();

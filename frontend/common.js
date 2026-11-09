@@ -306,6 +306,14 @@ function rememberName(role, value) {
   try { localStorage.setItem('lastName:' + role, value); } catch (e) { /* 同上 */ }
 }
 
+/** 姓名欄的預設值：個人帳號登入（地端公司 AD，branding.name_from_login）直接帶登入者姓名；
+ *  共用帳號帶的會是帳號名稱，所以維持記住這台裝置上次填的。欄位仍可改（代填的情況）。
+ *  me 是各頁自己宣告的登入者，要在 /api/me 之後呼叫。 */
+function defaultName(role) {
+  const u = typeof me !== 'undefined' ? me : null;
+  return (BRANDING && BRANDING.name_from_login && u && u.name) || recallName(role);
+}
+
 const STATUS_LABEL = { open: '改善中', fixed: '待複驗', verified: '已複驗', closed: '已結案' };
 
 // 狀態對應的標籤樣式。先前各頁自己寫三元判斷，結果都漏掉 verified，
