@@ -956,11 +956,17 @@ def list_findings(site_id: int = None, status: str = None, overdue: bool = False
         Finding.found_at >= datetime.now() - timedelta(days=days))
     if site_id:
         q = q.filter(Finding.site_id == site_id)
-    if status:
+    # 未結案、逾期都要在 LIMIT 之前篩：先取 500 筆再篩，舊的未結案會被截掉、
+    # 清單筆數就對不上首頁數字。逾期條件與 Finding.is_overdue／finding_stats 一致
+    if status == "unclosed":
+        q = q.filter(Finding.status.in_(("open", "fixed")))
+    elif status:
         q = q.filter(Finding.status == status)
-    rows = q.order_by(Finding.found_at.desc()).limit(500).all()
     if overdue:
-        rows = [f for f in rows if f.is_overdue]
+        q = q.filter(Finding.action_type == "scheduled", Finding.due_date.isnot(None),
+                     ~Finding.status.in_(("verified", "closed")),
+                     Finding.due_date < date.today())
+    rows = q.order_by(Finding.found_at.desc()).limit(500).all()
     return [{
         "id": f.id, "no": f"F{f.id:06d}", "site": f.site.name, "site_id": f.site_id,
         "building": f.building,

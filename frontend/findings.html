@@ -235,13 +235,13 @@ async function load() {
   const site = document.getElementById('site').value;
   const status = document.getElementById('status').value;
   if (site) q.set('site_id', site);
-  if (status && status !== 'unclosed') q.set('status', status);
+  // 未結案也交給伺服器篩（在筆數上限之前），清單與匯出 PDF 才是同一批
+  if (status) q.set('status', status);
   q.set('days', document.getElementById('days').value);
   if (document.getElementById('overdue').checked) q.set('overdue', 'true');
 
   document.getElementById('reportLink').href = '/api/findings/report?' + q.toString();
-  let rows = await API.get('/api/findings?' + q.toString());
-  if (status === 'unclosed') rows = rows.filter(f => f.status === 'open' || f.status === 'fixed');
+  const rows = await API.get('/api/findings?' + q.toString());
   const canVerify = ['safety', 'manager', 'admin'].includes(me.role);
   ROWS = new Map(rows.map(f => [f.id, f]));
   const actions = f => {
