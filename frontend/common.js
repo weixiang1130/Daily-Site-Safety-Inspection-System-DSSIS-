@@ -45,7 +45,8 @@ async function renderBrand(subtitleKey = 'system_name') {
   if (b.system_name) {
     const t = document.querySelector('title');
     if (t && t.dataset.suffix !== 'done') {
-      t.textContent = `${t.textContent}｜${org || b.system_name}`;
+      // 網站名稱＝公司簡稱＋系統名稱（例：首頁｜○○營造 職安填報系統）
+      t.textContent = `${t.textContent}｜${[org, b.system_name].filter(Boolean).join(' ')}`;
       t.dataset.suffix = 'done';
     }
   }
@@ -1048,3 +1049,54 @@ document.addEventListener('focusout', e => {
 window.addEventListener('resize', () => {          // 手機鍵盤彈出也算 resize，不能關掉
   if (Combo.input) Combo.place();
 });
+
+/** 登出並回登入頁。回到登入頁時不要又被 Windows 自動登入（不然按了登出馬上又登進來）；
+    要再進來就輸入帳號密碼，或另開分頁。 */
+async function signOut() {
+  try { await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' }); } catch (e) { /* 照樣回登入頁 */ }
+  sessionStorage.setItem('winAuthTried', '1');
+  location.href = '/static/index.html';
+}
+
+/* 閒置自動登出（地端：branding.idle_minutes；雲端不送就不啟用）。
+   伺服器在逾時後清掉登入狀態；這裡負責「時間到就把畫面帶回登入頁」，免得資料一直
+   留在沒人顧的螢幕上，並把滑鼠、鍵盤回報給伺服器（每 30 秒最多一次）。
+   - 同一個瀏覽器的分頁共用「最後操作時間」（localStorage）：在 A 分頁做事，B 分頁不算閒置。
+   - 時間到不自己呼叫登出，而是問伺服器：伺服器也判定閒置才回登入頁。登入狀態是整個瀏覽器
+     共用的，一個分頁擅自登出會把正在別的分頁填表的人一起登出。
+   - 不收 scroll 事件：看板自動捲動也會觸發；人的捲動已由滾輪、觸控、鍵盤涵蓋。
+   看板、即時六格的定時輪詢不算活動，開著不動照樣會登出；公開看板登出後仍可顯示。 */
+(async function idleWatch() {
+  if (/\/index\.html$/.test(location.pathname)) return;
+  const b = await loadBranding();
+  const mins = b && b.idle_minutes;
+  if (!mins) return;
+  const who = async () => (await fetch('/api/me', { credentials: 'same-origin' }).then(r => r.json())).user;
+  try { if (!await who()) return; } catch (e) { return; }
+  const LIMIT = mins * 60 * 1000, KEY = 'idleLast';
+  const shared = () => { try { return Number(localStorage.getItem(KEY)) || 0; } catch (e) { return 0; } };
+  let last = Date.now(), wrote = 0, pinged = Date.now();
+  const mark = () => {
+    last = Date.now();
+    if (last - wrote > 5 * 1000) {
+      wrote = last;
+      try { localStorage.setItem(KEY, String(last)); } catch (e) { /* 無痕模式等存不了：只看本分頁 */ }
+    }
+    if (last - pinged > 30 * 1000) {
+      pinged = last;
+      fetch('/api/activity', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    }
+  };
+  ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel']
+    .forEach(e => addEventListener(e, mark, { passive: true, capture: true }));
+  const timer = setInterval(async () => {
+    if (Date.now() - Math.max(last, shared()) < LIMIT) return;
+    let still;
+    try { still = await who(); } catch (e) { return; }  // 伺服器沒回應：下一輪再問
+    if (still) return;                                  // 別的分頁還有人在用
+    clearInterval(timer);
+    sessionStorage.setItem('winAuthTried', '1');        // 回登入頁時不要又被 Windows 自動登入
+    sessionStorage.setItem('idleOut', String(mins));
+    location.reload();
+  }, 15 * 1000);
+})();

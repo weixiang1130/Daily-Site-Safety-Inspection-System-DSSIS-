@@ -8,7 +8,10 @@ import base64
 import json
 import os
 import re
+import secrets
+import time
 import uuid
+from urllib.parse import quote
 from datetime import date, datetime, timedelta
 from typing import Optional
 
@@ -18,6 +21,8 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 # 必須在下面任何 os.environ.get() 之前載入，否則設定檔填了也不會生效
@@ -25,7 +30,8 @@ from .envfile import load_env
 
 load_env()
 
-from .auth import SECRET_KEY, authenticate, current_user  # noqa: E402
+from .auth import (AD_DOMAIN, AUTH_MODE, LOGIN_FAILED_MSG, SECRET_KEY, LoginError,  # noqa: E402
+                   authenticate, current_user, user_for_ad_account)
 from .hazard import (LEVEL_LABEL, level_of, station_level,  # noqa: E402
                      heat_index_c)
 from .heat_guidance import heat_guidance
@@ -77,6 +83,9 @@ BUILDING_LABELS = _env_pairs("BUILDING_LABELS")
 
 # 品牌識別。本 repo 為公開，預設值一律為中性名稱；
 # 實際公司名稱由部署環境的環境變數提供，不寫進程式碼。
+# 閒置自動登出（分鐘，0＝不限）。只算「人的動作」：換頁、送出表單、網頁回報的滑鼠鍵盤活動
+# （/api/activity）。看板、即時六格那種定時輪詢不算，否則開著就永遠不會登出。
+SESSION_IDLE_MINUTES = int(os.environ.get("SESSION_IDLE_MINUTES", "10") or 0)
 BRANDING = {
     "system_name": os.environ.get("SYSTEM_NAME", "職安填報系統"),
     "war_room_name": os.environ.get("WAR_ROOM_NAME", "職安戰情室"),
@@ -99,11 +108,18 @@ BRANDING = {
     "cctv_hazards": cctv.snap_configured(),
     # 首頁「缺失分析」三張圖（/api/findings/analytics）只有地端有；雲端不送就不顯示
     "analytics": True,
+    # 閒置幾分鐘自動登出（網頁據此倒數；雲端不送＝不啟用）
+    "idle_minutes": SESSION_IDLE_MINUTES,
+    # 登入方式：ad＝公司 AD 帳號（登入頁據此改欄位名稱與說明）；雲端不送，視同 local
+    "auth_mode": AUTH_MODE,
     # 簽核流程（/api/sign/*）只在雲端；地端首頁不打必定 404 的請求
     "sign_flow": False,
     # 系統管理（工地／廠商／密碼）的 /api/admin/* 只有雲端有：地端首頁不顯示入口，
     # 免得點進去一直停在「載入中」。雲端不送這個旗標，入口照舊。
     "admin_page": False,
+    # 已填單據（/api/records，查詢、修改、作廢）也只在雲端：地端首頁不顯示入口，
+    # 免得點進去顯示「查詢失敗：Not Found」
+    "records_page": False,
 }
 
 # 戰情室大螢幕是否免登入。放在公司內網時可設為 true（大螢幕不必有人登入）；
@@ -121,10 +137,90 @@ import starlette.middleware.gzip as _gzip  # noqa: E402
 _gzip.DEFAULT_EXCLUDED_CONTENT_TYPES = tuple(_gzip.DEFAULT_EXCLUDED_CONTENT_TYPES) + (
     "image/", "application/pdf")
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+# 登入中的帳號每隔這麼久重讀一次資料庫：停用、改角色不必等對方重新登入
+SESSION_RECHECK_SECONDS = 60
+# 一次登入最長有效時間（從登入起算，不因操作延長）。cookie 每次改內容都會重發、
+# max_age 跟著重算，所以上限要記在 session 裡自己檢查
+SESSION_MAX_SECONDS = 12 * 3600
+# 管理員能不能用 Windows 自動登入（預設不行，見 login_windows）
+WINAUTH_ALLOW_ADMIN = os.environ.get("WINAUTH_ALLOW_ADMIN", "false").lower() == "true"
+
+# 已登出的登入編號 → 到期時間。session 存在 cookie 裡，登出當下還沒回來的請求
+# 會把舊 cookie 再發一次；記下編號，舊 cookie 再出現就直接作廢。
+# 只存在記憶體：服務重啟後清空（那段空窗只剩登出瞬間剛好有請求在路上的情況）
+_REVOKED: dict = {}
+
+
+def _end_session(sess) -> None:
+    sid = sess.get("sid")
+    if sid:
+        now = time.time()
+        for k in [k for k, exp in _REVOKED.items() if exp < now]:
+            _REVOKED.pop(k, None)
+        _REVOKED[sid] = now + SESSION_MAX_SECONDS
+    sess.clear()
+
+
+class IdleSessionMiddleware(BaseHTTPMiddleware):
+    """必須排在 SessionMiddleware 裡面（先 add 這個、再 add SessionMiddleware），才拿得到 session。"""
+
+    async def dispatch(self, request, call_next):
+        sess = request.scope.get("session")
+        if sess is not None and sess.get("user"):
+            now = int(time.time())
+            name = sess["user"].get("username")
+            seen = sess.get("seen") or now
+            if not sess.get("sid") or sess["sid"] in _REVOKED:
+                _end_session(sess)                      # 已登出的舊 cookie，或改版前的登入
+            elif now - (sess.get("iat") or 0) > SESSION_MAX_SECONDS:
+                print(f"[auth] 登入超過 {SESSION_MAX_SECONDS // 3600} 小時，請重新登入：{name}")
+                _end_session(sess)
+            elif SESSION_IDLE_MINUTES and now - seen > SESSION_IDLE_MINUTES * 60:
+                print(f"[auth] 閒置逾 {SESSION_IDLE_MINUTES} 分鐘，自動登出：{name}")
+                _end_session(sess)
+            else:
+                path = request.url.path
+                if request.method != "GET" or path == "/" or path.endswith(".html"):
+                    sess["seen"] = now
+                if path.startswith("/api/") and now - (sess.get("chk") or 0) > SESSION_RECHECK_SECONDS:
+                    try:
+                        fresh = await run_in_threadpool(_reload_session_user, sess["user"]["id"])
+                    except Exception as e:              # noqa: BLE001
+                        # 資料庫暫時連不上：沿用登入狀態、下一個請求再查。不能讓每個 API
+                        # （連登出）都跟著 500；真正要讀資料的端點自己會失敗
+                        print(f"[auth] 重讀帳號失敗，沿用登入狀態：{type(e).__name__}")
+                    else:
+                        if fresh is None:
+                            print(f"[auth] 帳號已停用或刪除，登出：{name}")
+                            _end_session(sess)
+                        elif (sess.get("via") == "windows" and fresh["role"] == "admin"
+                              and not WINAUTH_ALLOW_ADMIN):
+                            # 自動登入時不是管理員、之後才被升：要輸入密碼重新登入才給管理員權限
+                            print(f"[auth] 自動登入的帳號已升為管理員，要求輸入密碼：{name}")
+                            _end_session(sess)
+                        else:
+                            sess["user"] = fresh
+                            sess["chk"] = now
+        return await call_next(request)
+
+
+def _reload_session_user(user_id: int):
+    db = SessionLocal()
+    try:
+        u = db.get(User, user_id)
+        if not u or not u.active:
+            return None
+        return {"id": u.id, "username": u.username, "name": u.display_name,
+                "role": u.role, "site_id": u.site_id, "employee_no": u.employee_no}
+    finally:
+        db.close()
+
+
+app.add_middleware(IdleSessionMiddleware)
 app.add_middleware(
     SessionMiddleware,
     secret_key=SECRET_KEY,
-    max_age=12 * 3600,
+    max_age=SESSION_MAX_SECONDS,
     same_site="lax",
     https_only=HTTPS_ONLY,
 )
@@ -418,25 +514,121 @@ def _save_data_url(data_url: str, folder: str, prefix: str) -> str:
 # ==========================================================================
 @app.post("/api/login")
 def login(request: Request, username: str = Form(...), password: str = Form(...)):
-    user = authenticate(username, password)
+    try:
+        user = authenticate(username, password)
+    except LoginError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
     if not user:
-        raise HTTPException(status_code=401, detail="帳號或密碼錯誤")
-    request.session["user"] = {
-        "id": user.id, "username": user.username, "name": user.display_name,
-        "role": user.role, "site_id": user.site_id, "employee_no": user.employee_no,
-    }
+        raise HTTPException(status_code=401,
+                            detail=LOGIN_FAILED_MSG if AUTH_MODE == "ad" else "帳號或密碼錯誤")
+    _start_session(request, user)
     return {"ok": True, "user": request.session["user"]}
+
+
+def _start_session(request: Request, user, via: str = "password"):
+    _end_session(request.session)                       # 同一個瀏覽器換人登入：舊的登入作廢
+    now = int(time.time())
+    request.session.update({
+        "user": {"id": user.id, "username": user.username, "name": user.display_name,
+                 "role": user.role, "site_id": user.site_id, "employee_no": user.employee_no},
+        "sid": secrets.token_urlsafe(16),               # 登出時記下，舊 cookie 再出現就作廢
+        "iat": now, "seen": now, "chk": now,
+        "via": via,                                     # windows＝自動登入（升管理員時要重新輸入密碼）
+    })
+
+
+@app.post("/api/activity")
+def activity(request: Request):
+    """網頁回報「有人在操作」（滑鼠、鍵盤、捲動，每分鐘最多一次），用來延長閒置登出的計時。
+    計時本身在 IdleSessionMiddleware：POST 一律算活動。"""
+    return {"ok": bool(current_user(request))}
+
+
+def _winauth_page(status: int, msg: str, headers=None) -> Response:
+    """Windows 自動登入沒成功時給人看的頁面（瀏覽器不支援、取消、未開通…）。"""
+    import html
+    body = (
+        '<!doctype html><meta charset="utf-8"><title>登入</title>'
+        '<link rel="stylesheet" href="/static/brand.css"><link rel="stylesheet" href="/static/style.css">'
+        '<div class="auth-wrap"><div class="card"><h2>無法自動登入</h2>'
+        f'<p>{html.escape(msg)}</p>'
+        '<p><a href="/static/index.html?manual=1"><button style="width:100%">改用帳號密碼登入</button></a></p>'
+        '</div></div>')
+    return Response(body, status_code=status, media_type="text/html; charset=utf-8",
+                    headers=headers or {})
+
+
+@app.get("/api/login/windows")
+def login_windows(request: Request, next: str = "/static/home.html"):
+    """用目前登入 Windows 的公司帳號自動登入（NTLM，見 app/winauth.py）。"""
+    if AUTH_MODE != "ad":
+        raise HTTPException(404, "未啟用公司帳號登入")
+    from . import winauth
+
+    target = next if next.startswith("/static/") and "//" not in next else "/static/home.html"
+    header = request.headers.get("authorization", "")
+    if not header:
+        return _winauth_page(401, "瀏覽器沒有自動提供 Windows 帳號（不是公司電腦、或網址不在內部網站清單）。",
+                             {"WWW-Authenticate": "NTLM"})
+    client = request.scope.get("client") or ("?", 0)
+    try:
+        kind, value = winauth.step(tuple(client), header, tls=request.url.scheme == "https")
+    except winauth.WinAuthError as e:
+        print(f"[auth] Windows 自動登入失敗：{e}")
+        # 不再回 401＋WWW-Authenticate：瀏覽器會改跳帳密視窗、一直重跳，使用者看不到這頁的說明
+        return _winauth_page(403, str(e))
+    if kind == "challenge":
+        return _winauth_page(401, "驗證中…", {"WWW-Authenticate": value})
+
+    domain, _, account = value.rpartition("\\")
+    # 只認公司網域：本機的 Windows 帳號（或 Guest）也能通過 NTLM，不能讓它們對到公司帳號
+    if not AD_DOMAIN or domain.lower() != AD_DOMAIN.lower():
+        print(f"[auth] Windows 自動登入拒絕：非公司網域帳號 {value}")
+        return _winauth_page(403, "目前登入 Windows 的不是公司網域帳號。")
+    try:
+        user = user_for_ad_account(account)
+    except LoginError as e:
+        return _winauth_page(e.status, e.message)
+    # 縱深防禦：管理員權限最大，自動登入萬一被中繼（見 winauth.py）損害也最大，
+    # 所以管理員一律輸入密碼。真的要開放才設 WINAUTH_ALLOW_ADMIN=true。
+    if user.role == "admin" and not WINAUTH_ALLOW_ADMIN:
+        return RedirectResponse("/static/index.html?manual=1&admin=1"
+                                + (f"&next={quote(target)}" if target != "/static/home.html" else ""),
+                                status_code=302)
+    _start_session(request, user, via="windows")
+    print(f"[auth] Windows 自動登入：{user.username}")
+    return RedirectResponse(target, status_code=302)
 
 
 @app.post("/api/logout")
 def logout(request: Request):
-    request.session.clear()
+    _end_session(request.session)
     return {"ok": True}
 
 
 @app.get("/api/me")
 def me(request: Request):
     return {"user": current_user(request)}
+
+
+@app.get("/api/whoami")
+def whoami(request: Request, db: Session = Depends(get_db), user=Depends(need_login)):
+    """自我診斷：我是誰、怎麼登入的、ERP 現在會判成什麼（權限跟預期不同時先看這頁）。
+    只回自己的資料。ERP 結果是即時重查的，角色要下次登入才會更新。"""
+    from .auth import AD_AUTO_MARK, AD_PASSWORD_MARK
+    from . import erp_authz
+    row = db.get(User, user["id"])
+    kind = {AD_PASSWORD_MARK: "公司帳號（手動開通，優先於 ERP）",
+            AD_AUTO_MARK: "公司帳號（依 ERP 自動判定）"}.get(row.password_hash if row else "", "本機帳號")
+    out = {"user": user, "login_kind": kind, "auth_mode": AUTH_MODE, "erp": None}
+    if AUTH_MODE == "ad" and row and row.password_hash in (AD_PASSWORD_MARK, AD_AUTO_MARK)             and erp_authz.configured():
+        try:
+            d = erp_authz.decide(row.username, os.environ.get("PRIMARY_SITE_CODE", "").strip())
+            out["erp"] = {k: d[k] for k in ("source", "emp_no", "dept", "on_job", "erp", "unmapped",
+                                            "role", "site_code", "stopped_at", "reason")}
+        except erp_authz.ErpUnavailable as e:
+            out["erp"] = {"error": str(e)}
+    return out
 
 
 # ==========================================================================

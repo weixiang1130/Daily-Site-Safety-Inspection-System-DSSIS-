@@ -160,10 +160,14 @@ def capture(slot: int, now: Optional[datetime] = None) -> str:
                                f"{taken:%H%M%S}_{cam}.jpg")
             full = os.path.join(UPLOAD_DIR, rel)
             # 一台寫入失敗（例如同一秒重複、欄位過長）只記這一台，其他畫面照拍；
-            # 沒寫進資料庫的檔案刪掉，不留孤兒檔
+            # 沒寫進資料庫的檔案刪掉，不留孤兒檔——但只刪這次自己建的檔
+            created = False
             try:
                 os.makedirs(os.path.dirname(full), exist_ok=True)
-                with open(full, "wb") as f:
+                # "xb"：同一秒同一畫面已有檔（排程與手動補拍撞在一起）就不覆蓋。
+                # 用 "wb" 會蓋掉別人已存檔的那張，接著寫資料庫撞唯一鍵、又把檔刪掉
+                with open(full, "xb") as f:
+                    created = True
                     f.write(img)
                 with SessionLocal() as s:
                     s.add(CctvSnapshot(
@@ -171,8 +175,11 @@ def capture(slot: int, now: Optional[datetime] = None) -> str:
                         slot=slot, taken_at=taken, file_path=rel.replace("\\", "/"),
                         bytes=len(img), sha256=hashlib.sha256(img).hexdigest()))
                     s.commit()
+            except FileExistsError:
+                fail.append(f"{cam}：同一秒已有截圖，略過")
+                continue
             except Exception as e:                      # noqa: BLE001
-                if os.path.exists(full):
+                if created and os.path.exists(full):
                     os.remove(full)
                 fail.append(f"{cam}：寫入失敗 {type(e).__name__} {str(e)[:80]}")
                 continue

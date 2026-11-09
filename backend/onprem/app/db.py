@@ -263,8 +263,9 @@ class Finding(Base):
     verified_at = Column(DateTime)
     status = Column(Unicode(16), default="open")   # open/fixed/verified/closed
     penalty = Column(Numeric(12, 2))
-    photo_before = Column(Unicode(255))
-    photo_after = Column(Unicode(255))
+    # 多張照片以換行分隔（前端每欄最多 10 張，一張路徑約 40 字）：255 字放不下 7 張以上
+    photo_before = Column(UnicodeText)
+    photo_after = Column(UnicodeText)
     created_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.now)
 
@@ -796,7 +797,40 @@ def init_db():
 def _create_schema():
     Base.metadata.create_all(engine)
     _add_missing_columns()
+    _widen_text_columns()
     _add_missing_indexes()
+
+
+def _widen_text_columns():
+    """模型改成不限長度（UnicodeText）、但既有資料庫還是 NVARCHAR(n) 的欄位，加寬成 NVARCHAR(MAX)。
+
+    create_all 與 _add_missing_columns 都不會改既有欄位的型別。只有 SQL Server 需要：
+    SQLite 本來就不檢查長度。只放寬不縮窄，資料不受影響。
+    """
+    if not IS_MSSQL:
+        return
+    from sqlalchemy import UnicodeText as _UT, inspect as sa_inspect, text
+
+    inspector = sa_inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        want = [c for c in table.columns if isinstance(c.type, _UT)]
+        if not want:
+            continue
+        have = {c["name"]: c["type"] for c in inspector.get_columns(table.name)}
+        for col in want:
+            t = have.get(col.name)
+            if t is None or not getattr(t, "length", None):
+                continue                      # 不存在，或已經是 MAX／TEXT
+            null = "NULL" if col.nullable else "NOT NULL"
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE {table.name} ALTER COLUMN {col.name} NVARCHAR(MAX) {null}"))
+                print(f"[db] {table.name}.{col.name} 加寬為 NVARCHAR(MAX)（原 {t.length} 字）")
+            except Exception as e:            # noqa: BLE001
+                print(f"[db] 無法加寬 {table.name}.{col.name}：{e}")
 
 
 def _add_missing_indexes():

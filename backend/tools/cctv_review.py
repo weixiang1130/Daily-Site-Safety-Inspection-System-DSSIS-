@@ -211,19 +211,16 @@ def cmd_record(path: str) -> str:
 
     saved = 0
     with SessionLocal() as s:
-        # 同版本重判會覆蓋舊結果；但舊結果若已有項目被現場查核過，覆蓋會讓查核紀錄
-        # 失去對象（資料庫外鍵也會擋），整批退回並說清楚，不寫到一半
-        for sid, *_ in clean:
-            old = (s.query(CctvHazardReview)
-                   .filter_by(snapshot_id=sid, prompt_version=PROMPT_VERSION).first())
-            if old is not None and (s.query(CctvHazardCheck)
-                                    .join(CctvHazardFinding,
-                                          CctvHazardFinding.id == CctvHazardCheck.cctv_finding_id)
-                                    .filter(CctvHazardFinding.review_id == old.id).first()):
-                raise ValueError(f"snapshot {sid} 已有項目經現場查核，不能覆蓋重判；"
-                                 "請從結果 JSON 拿掉這一張再重送")
+        # 已有項目被現場查核過（任何規則版本）的截圖不寫：與 pending 同一條規則。
+        # 從列出待判讀到送回結果之間，現場可能已經查核了舊版判讀的項目；這時寫入新版，
+        # 最新判讀換成新項目，查核紀錄掛在舊項目上，待查核清單與查核單都對不上
+        checked = {sid for (sid,) in _checked_snapshot_ids(s)
+                   .filter(CctvHazardReview.snapshot_id.in_([c[0] for c in clean])).distinct()}
+        skipped = sorted(sid for sid, *_ in clean if sid in checked)
         ctx_cache = {}
         for sid, usable, r, hz, risk, people in clean:
+            if sid in checked:
+                continue
             sn = s.get(CctvSnapshot, sid)
             if sn is None:
                 raise ValueError(f"找不到 snapshot {sid}")
@@ -249,7 +246,10 @@ def cmd_record(path: str) -> str:
                 s.add(CctvHazardFinding(review_id=rv.id, basis=basis, **h))
             saved += 1
         s.commit()
-    return f"已寫入 {saved} 筆判讀（規則 {PROMPT_VERSION}）"
+    msg = f"已寫入 {saved} 筆判讀（規則 {PROMPT_VERSION}）"
+    if skipped:
+        msg += f"；略過 {len(skipped)} 張（判讀期間已被現場查核，保留原判讀）：{skipped}"
+    return msg
 
 
 # ---------------------------------------------------------------------------

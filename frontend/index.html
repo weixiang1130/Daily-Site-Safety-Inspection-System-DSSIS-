@@ -22,7 +22,7 @@
   <div class="card">
     <h2>登入</h2>
     <form id="f">
-      <label for="u">帳號</label>
+      <label for="u" id="uLabel">帳號</label>
       <input id="u" name="username" type="text" autocomplete="username" required>
       <label for="p">密碼</label>
       <input id="p" name="password" type="password" autocomplete="current-password" required>
@@ -30,7 +30,7 @@
         <button type="submit" style="width:100%">登入</button>
       </div>
     </form>
-    <p class="muted" style="margin-top:var(--sp-5)">
+    <p class="muted" id="authHint" style="margin-top:var(--sp-5)">
       忘記密碼或需要開通帳號，請洽職安管理單位。
     </p>
   </div>
@@ -44,7 +44,35 @@
   const b = (await loadBranding()) || {};
   if (b.system_name) document.getElementById('hero').textContent = b.system_name;
   const r = await fetch('/api/me', { credentials: 'same-origin' }).then(r => r.json());
-  if (r.user) location.href = '/static/home.html';
+  if (r.user) { location.href = '/static/home.html'; return; }
+  const idle = sessionStorage.getItem('idleOut');
+  if (idle) {
+    sessionStorage.removeItem('idleOut');
+    toast(`閒置超過 ${idle} 分鐘，已自動登出`, 6000);
+  }
+  // 地端接公司 AD 時：打開頁面就先用目前登入 Windows 的帳號自動登入，不行才留在這頁輸入帳號密碼。
+  // 不另放「用 Windows 帳號登入」按鈕：自動登入已經會試，管理員又不開放自動登入，
+  // 多一顆按鈕只會讓人點了又被導回來要密碼（2026-11-06 使用者回饋後拿掉）
+  if (b.auth_mode === 'ad') {
+    document.getElementById('uLabel').textContent = '公司帳號';
+    document.getElementById('p').previousElementSibling.textContent = '公司密碼';
+    document.getElementById('u').placeholder = '登入公司電腦的帳號';
+    document.getElementById('authHint').textContent =
+      '第一次使用請先洽職安管理單位開通。';
+    const qs = new URLSearchParams(location.search);
+    const next = qs.get('next');
+    const win = '/api/login/windows' +
+      (next && next.startsWith('/static/') ? '?next=' + encodeURIComponent(next) : '');
+    // 管理員不開放自動登入（防中繼的縱深防禦），被導回來時說明原因
+    if (qs.has('admin')) {
+      document.getElementById('authHint').textContent = '管理員帳號請輸入公司帳號與密碼登入（不開放自動登入）。';
+    }
+    // 每個分頁只自動試一次：登出後回到這頁不會又被自動登入（要自動登入就另開分頁），失敗也不會繞圈
+    if (!qs.has('manual') && !sessionStorage.getItem('winAuthTried')) {
+      sessionStorage.setItem('winAuthTried', '1');
+      location.replace(win);
+    }
+  }
 })();
 
 document.getElementById('f').addEventListener('submit', async e => {

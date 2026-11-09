@@ -12,3 +12,5 @@ reportlab>=4.0
 pillow>=10.0
 # 地端收集程式與監視器取像用（氣象站 API、NVR 的 Digest 驗證）
 requests>=2.31
+# 公司 AD 帳號密碼登入（AUTH_MODE=ad，app/auth.py 的 LogonUser）。少了它，公司帳號一律登不進去
+pywin32>=306; sys_platform == "win32"

@@ -108,17 +108,13 @@ def seed_master(db):
     db.commit()
 
     site_by_code = {s.code: s.id for s in db.query(Site).all()}
+    # 只建立還沒有的帳號，既有的一律不動：文件教「範本更新後重跑 seed」，
+    # 若每次都覆寫，admin 與示範帳號會被改回公開的預設密碼、停用的也被重新啟用
     for username, pw, name, role, emp, site_code in USERS:
-        u = db.query(User).filter(User.username == username).first()
-        if u is None:
-            u = User(username=username)
-            db.add(u)
-        u.password_hash = hash_password(pw)
-        u.display_name = name
-        u.role = role
-        u.employee_no = emp
-        u.site_id = site_by_code.get(site_code)
-        u.active = True
+        if db.query(User).filter(User.username == username).first() is not None:
+            continue
+        db.add(User(username=username, password_hash=hash_password(pw), display_name=name,
+                    role=role, employee_no=emp, site_id=site_by_code.get(site_code), active=True))
     db.commit()
     print(f"主檔：{db.query(Site).count()} 個工地、{db.query(Vendor).count()} 家廠商、"
           f"{db.query(User).count()} 個帳號")

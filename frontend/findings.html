@@ -217,6 +217,8 @@ let me = null;
   // 首頁數字連過來帶的篩選：?status=unclosed、?overdue=1
   const q = new URLSearchParams(location.search);
   if (q.get('status')) document.getElementById('status').value = q.get('status');
+  // 首頁「未結案」數字不分期間，點進來也要列出全部，不能只剩近 30 天
+  if (q.get('status') === 'unclosed') document.getElementById('days').value = '3650';
   if (q.get('overdue')) {
     document.getElementById('overdue').checked = true;
     document.getElementById('days').value = '3650';   // 逾期不設時間窗，與首頁數字同口徑
@@ -259,7 +261,7 @@ async function load() {
 
   document.getElementById('list').innerHTML = rows.length ? `
     <div class="table-scroll"><table class="grid-fixed">
-    <colgroup><col style="width:82px"><col style="width:92px"><col style="width:72px"><col style="width:76px">
+    <colgroup><col style="width:92px"><col style="width:112px"><col style="width:76px"><col style="width:84px">
       <col><col style="width:112px"><col style="width:122px"><col style="width:96px"><col style="width:86px">
       <col style="width:56px"><col style="width:106px"></colgroup>
     <thead><tr>
