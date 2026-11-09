@@ -42,6 +42,10 @@ def load_env() -> bool:
         return ENV_FILE.exists()
     _loaded = True
 
+    # 測試站（另一個資料庫、另一個上傳資料夾）設 SAFETYOPS_NO_ENV_FILE=1：
+    # 不讀正式設定，免得測試時連到真的監視器、雲端或 ERP
+    if os.environ.get("SAFETYOPS_NO_ENV_FILE") == "1":
+        return False
     if not ENV_FILE.exists():
         return False
 

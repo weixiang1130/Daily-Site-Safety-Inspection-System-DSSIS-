@@ -45,7 +45,7 @@ from .db import (
     Signature, Site, User,
     Vendor, WorkLog, db_info, init_db,
 )
-from .pdf import build_cctv_check_pdf, build_coordination_pdf, build_inspection_pdf
+from .pdf import build_cctv_check_pdf
 from .site_board import CCTV_MODES, board_payload, validate_config
 
 NOT_SUBMITTED = ("draft", "signing", "void")
@@ -86,6 +86,7 @@ BUILDING_LABELS = _env_pairs("BUILDING_LABELS")
 # 閒置自動登出（分鐘，0＝不限）。只算「人的動作」：換頁、送出表單、網頁回報的滑鼠鍵盤活動
 # （/api/activity）。看板、即時六格那種定時輪詢不算，否則開著就永遠不會登出。
 SESSION_IDLE_MINUTES = int(os.environ.get("SESSION_IDLE_MINUTES", "10") or 0)
+FORMS_ONPREM = os.environ.get("FORMS_ONPREM", "").strip().lower() == "true"
 BRANDING = {
     "system_name": os.environ.get("SYSTEM_NAME", "職安填報系統"),
     "war_room_name": os.environ.get("WAR_ROOM_NAME", "職安戰情室"),
@@ -112,14 +113,13 @@ BRANDING = {
     "idle_minutes": SESSION_IDLE_MINUTES,
     # 登入方式：ad＝公司 AD 帳號（登入頁據此改欄位名稱與說明）；雲端不送，視同 local
     "auth_mode": AUTH_MODE,
-    # 簽核流程（/api/sign/*）只在雲端；地端首頁不打必定 404 的請求
-    "sign_flow": False,
-    # 系統管理（工地／廠商／密碼）的 /api/admin/* 只有雲端有：地端首頁不顯示入口，
-    # 免得點進去一直停在「載入中」。雲端不送這個旗標，入口照舊。
-    "admin_page": False,
-    # 已填單據（/api/records，查詢、修改、作廢）也只在雲端：地端首頁不顯示入口，
-    # 免得點進去顯示「查詢失敗：Not Found」
-    "records_page": False,
+    # 填報、簽核、已填單據、出工資料庫、系統管理已搬到內網（forms_flow 等模組），
+    # 但正式切換前內網只是平行測試：FORMS_ONPREM=true 才打開這些入口（測試站有設），
+    # 正式站維持關閉，填報照舊走雲端。
+    "sign_flow": FORMS_ONPREM,
+    "admin_page": FORMS_ONPREM,
+    "records_page": FORMS_ONPREM,
+    "worklog_db": FORMS_ONPREM,
     # 公司 AD 登入時每人一個帳號，檢查／查核人員姓名直接帶登入者（仍可改）。
     # 雲端與本機帳號模式是工地共用帳號，帶進去的會是帳號名稱而不是人名，維持記住上次填的
     "name_from_login": AUTH_MODE == "ad",
@@ -229,19 +229,7 @@ app.add_middleware(
 )
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def need_login(request: Request):
-    user = current_user(request)
-    if not user:
-        raise HTTPException(status_code=401, detail="請先登入")
-    return user
+from .deps import get_db, need_login  # noqa: E402  搬自雲端的路由模組也用同一份
 
 
 @app.get("/api/board-sites")
@@ -645,8 +633,11 @@ def list_sites(db: Session = Depends(get_db), user=Depends(need_login)):
     # （frontend/common.js 的 fillableSites）——這個端點同時供缺失清單／
     # 儀表板的瀏覽篩選與匯入工具查工地主檔，在這裡過濾會讓那些消費者
     # 拿到殘缺的主檔（實測害補登工具跟 e2e 測試直接掛）。
-    return [{"id": s.id, "code": s.code, "name": s.name}
-            for s in db.query(Site).filter(Site.active == True).all()]  # noqa: E712
+    # department、sort_order：前端工地下拉依事業處分組、依排序顯示（同雲端 /api/sites）
+    return [{"id": s.id, "code": s.code, "name": s.name, "department": s.department,
+             "sort_order": s.sort_order or 0}
+            for s in db.query(Site).filter(Site.active == True)  # noqa: E712
+            .order_by(Site.sort_order, Site.id).all()]
 
 
 @app.get("/api/vendors")
@@ -711,116 +702,7 @@ def get_form(form_code: str, db: Session = Depends(get_db), user=Depends(need_lo
     }
 
 
-# ==========================================================================
-# 巡檢單
-# ==========================================================================
-@app.post("/api/inspections")
-def create_inspection(payload: dict = Body(...), db: Session = Depends(get_db),
-                      request: Request = None, user=Depends(need_login)):
-    """建立並送出一張巡檢單。
-
-    payload = {
-      site_id, form_code, inspect_date, location, weather,
-      results: [{item_id, result, remark, day?}],
-      findings: [{item_id, description, hazard_code, vendor_id, responsible_person,
-                  severity, action_type, due_date, photo_before, fix_note, photo_after}],
-      signatures: [{role, signer_name, image}]   # image 為 data URL
-    }
-    """
-    form = db.get(FormTemplate, payload.get("form_code"))
-    if not form:
-        raise HTTPException(400, "表單代碼錯誤")
-
-    insp = Inspection(
-        site_id=int(payload["site_id"]),
-        building=clean_building(payload),
-        form_code=form.form_code,
-        inspect_date=date.fromisoformat(payload.get("inspect_date")
-                                        or date.today().isoformat()),
-        location=payload.get("location"), weather=payload.get("weather"),
-        inspector_id=user["id"],
-        # 共用帳號下，帳號名稱代表不了實際檢查人，因此以填報時填寫的姓名為準
-        inspector_name=(payload.get("inspector_name") or "").strip() or None,
-        status="submitted", submitted_at=datetime.now(),
-    )
-    db.add(insp)
-    db.flush()
-
-    for r in payload.get("results", []):
-        db.add(InspectionResult(
-            inspection_id=insp.id, item_id=int(r["item_id"]),
-            day=r.get("day"), result=r.get("result", "na"), remark=r.get("remark"),
-        ))
-
-    created = []
-    for f in payload.get("findings", []):
-        item = db.get(FormItem, int(f["item_id"])) if f.get("item_id") else None
-        due = f.get("due_date")
-        action = f.get("action_type", "onsite")
-        fd = Finding(
-            # 缺失沿用表單的棟別：缺失是在填這張表時發現的，棟別必然相同
-            site_id=insp.site_id, building=insp.building, inspection_id=insp.id,
-            item_id=item.id if item else None, source="inspection",
-            found_at=datetime.now(), location=insp.location,
-            hazard_code=f.get("hazard_code") or (item.hazard_code if item else "OTHER"),
-            hazard_label=f.get("hazard_label") or (item.hazard_label if item else "其他"),
-            description=f.get("description") or (item.text if item else ""),
-            vendor_id=int(f["vendor_id"]) if f.get("vendor_id") else None,
-            responsible_person=f.get("responsible_person"),
-            severity=f.get("severity", "minor"), action_type=action,
-            due_date=date.fromisoformat(due) if due and action == "scheduled" else None,
-            photo_before=f.get("photo_before"), photo_after=f.get("photo_after"),
-            created_by=user["id"],
-        )
-        if action == "onsite":
-            fd.mark_fixed_onsite(f.get("fix_note"))
-        db.add(fd)
-        created.append(fd)
-
-    for s in payload.get("signatures", []):
-        db.add(Signature(
-            inspection_id=insp.id, role=s.get("role", "檢查人員"),
-            signer_id=user["id"], signer_name=s.get("signer_name") or user["name"],
-            image_path=_save_data_url(s.get("image"), SIG_DIR, "sig"),
-            signed_ip=request.client.host if request and request.client else None,
-        ))
-
-    db.commit()
-    db.refresh(insp)
-
-    results = db.query(InspectionResult)\
-        .filter(InspectionResult.inspection_id == insp.id)\
-        .join(FormItem).order_by(FormItem.seq).all()
-    sigs = db.query(Signature).filter(Signature.inspection_id == insp.id).all()
-    insp.pdf_path = build_inspection_pdf(insp, results, created, sigs)
-    db.commit()
-
-    return {"ok": True, "inspection_id": insp.id, "pdf_url": f"/api/inspections/{insp.id}/pdf",
-            "finding_ids": [f.id for f in created]}
-
-
-@app.get("/api/inspections")
-def list_inspections(site_id: int = None, days: int = 30,
-                     db: Session = Depends(get_db), user=Depends(need_login)):
-    q = db.query(Inspection).filter(
-        Inspection.inspect_date >= date.today() - timedelta(days=days),
-        Inspection.status != "void")
-    if site_id:
-        q = q.filter(Inspection.site_id == site_id)
-    rows = q.order_by(Inspection.inspect_date.desc(), Inspection.id.desc()).limit(300).all()
-    out = []
-    for i in rows:
-        fails = sum(1 for r in i.results if r.result == "fail")
-        out.append({
-            "id": i.id, "site": i.site.name, "site_id": i.site_id,
-            "building": i.building,
-            "form_code": i.form_code, "form_title": i.form.title,
-            "inspect_date": i.inspect_date.isoformat(), "location": i.location,
-            "inspector": i.inspector_name or i.inspector.display_name, "status": i.status,
-            "fail_count": fails, "item_count": len(i.results),
-            "pdf_url": f"/api/inspections/{i.id}/pdf" if i.pdf_path else None,
-        })
-    return out
+# 巡檢單、協議表的填單／清單／PDF、簽核、修改、已填單據：見 forms_flow.py（搬自雲端）
 
 
 @app.get("/api/inspections/{insp_id}")
@@ -840,113 +722,6 @@ def get_inspection(insp_id: int, db: Session = Depends(get_db), user=Depends(nee
                      for f in i.findings],
         "pdf_url": f"/api/inspections/{i.id}/pdf" if i.pdf_path else None,
     }
-
-
-@app.get("/api/inspections/{insp_id}/pdf")
-def inspection_pdf(insp_id: int, db: Session = Depends(get_db), user=Depends(need_login)):
-    i = db.get(Inspection, insp_id)
-    if not i or not i.pdf_path:
-        raise HTTPException(404, "PDF 尚未產生")
-    path = os.path.join(BASE_DIR, i.pdf_path)
-    if not os.path.exists(path):
-        raise HTTPException(404, "PDF 檔案不存在")
-    return FileResponse(path, media_type="application/pdf",
-                        filename=os.path.basename(path))
-
-
-# ==========================================================================
-# 每日協議、巡視及處理紀錄表
-# ==========================================================================
-@app.post("/api/coordinations")
-def create_coordination(payload: dict = Body(...), db: Session = Depends(get_db),
-                        request: Request = None, user=Depends(need_login)):
-    co = Coordination(
-        site_id=int(payload["site_id"]),
-        building=clean_building(payload),
-        meeting_date=date.fromisoformat(payload.get("meeting_date")
-                                        or date.today().isoformat()),
-        work_date=date.fromisoformat(payload.get("work_date") or date.today().isoformat()),
-        weather=payload.get("weather"),
-        agreement_text=payload.get("agreement_text"),
-        patrol_text=payload.get("patrol_text"),
-        handling_text=payload.get("handling_text"),
-        recorder_name=(payload.get("recorder_name") or "").strip() or None,
-        status="submitted", submitted_at=datetime.now(), created_by=user["id"],
-    )
-    db.add(co)
-    db.flush()
-
-    for a in payload.get("attendees", []):
-        db.add(CoordinationAttendee(
-            coordination_id=co.id, work_item=a.get("work_item"),
-            vendor_id=int(a["vendor_id"]) if a.get("vendor_id") else None,
-            vendor_name=a.get("vendor_name"), trade=a.get("trade"),
-            person_name=a.get("person_name"), employee_no=a.get("employee_no"),
-            work_content=a.get("work_content"),
-        ))
-
-    created = []
-    for f in payload.get("findings", []):
-        action = f.get("action_type", "onsite")
-        due = f.get("due_date")
-        fd = Finding(
-            site_id=co.site_id, building=co.building, coordination_id=co.id,
-            source="coordination", found_at=datetime.now(),
-            location=f.get("location"), hazard_code=f.get("hazard_code", "OTHER"),
-            hazard_label=f.get("hazard_label", "其他"), description=f["description"],
-            vendor_id=int(f["vendor_id"]) if f.get("vendor_id") else None,
-            responsible_person=f.get("responsible_person"),
-            severity=f.get("severity", "minor"), action_type=action,
-            due_date=date.fromisoformat(due) if due and action == "scheduled" else None,
-            photo_before=f.get("photo_before"), photo_after=f.get("photo_after"),
-            created_by=user["id"],
-        )
-        if action == "onsite":
-            fd.mark_fixed_onsite(f.get("fix_note"))
-        db.add(fd)
-        created.append(fd)
-
-    for s in payload.get("signatures", []):
-        db.add(Signature(
-            coordination_id=co.id, role=s.get("role", "檢查人員"),
-            signer_id=user["id"], signer_name=s.get("signer_name") or user["name"],
-            image_path=_save_data_url(s.get("image"), SIG_DIR, "sig"),
-            signed_ip=request.client.host if request and request.client else None,
-        ))
-
-    db.commit()
-    db.refresh(co)
-    sigs = db.query(Signature).filter(Signature.coordination_id == co.id).all()
-    co.pdf_path = build_coordination_pdf(co, co.attendees, created, sigs)
-    db.commit()
-    return {"ok": True, "coordination_id": co.id,
-            "pdf_url": f"/api/coordinations/{co.id}/pdf"}
-
-
-@app.get("/api/coordinations")
-def list_coordinations(days: int = 30, db: Session = Depends(get_db),
-                       user=Depends(need_login)):
-    rows = db.query(Coordination)\
-        .filter(Coordination.work_date >= date.today() - timedelta(days=days),
-                Coordination.status != "void")\
-        .order_by(Coordination.work_date.desc()).limit(200).all()
-    return [{"id": c.id, "site": c.site.name, "building": c.building,
-             "work_date": c.work_date.isoformat(),
-             "attendee_count": len(c.attendees), "status": c.status,
-             "pdf_url": f"/api/coordinations/{c.id}/pdf" if c.pdf_path else None}
-            for c in rows]
-
-
-@app.get("/api/coordinations/{co_id}/pdf")
-def coordination_pdf(co_id: int, db: Session = Depends(get_db), user=Depends(need_login)):
-    c = db.get(Coordination, co_id)
-    if not c or not c.pdf_path:
-        raise HTTPException(404, "PDF 尚未產生")
-    path = os.path.join(BASE_DIR, c.pdf_path)
-    if not os.path.exists(path):
-        raise HTTPException(404, "PDF 檔案不存在")
-    return FileResponse(path, media_type="application/pdf",
-                        filename=os.path.basename(path))
 
 
 # ==========================================================================
@@ -982,10 +757,18 @@ def list_findings(site_id: int = None, status: str = None, overdue: bool = False
         "due_date": f.due_date.isoformat() if f.due_date else None,
         "status": f.status, "overdue": f.is_overdue,
         "photo_before": f.photo_before, "photo_after": f.photo_after,
+        # 改善說明與時間：缺失清單顯示「改善：…」（同雲端 shapeFinding）
+        "fix_note": f.fix_note,
+        "fixed_at": f.fixed_at.isoformat(timespec="seconds") if f.fixed_at else None,
+        "verified_at": f.verified_at.isoformat(timespec="seconds") if f.verified_at else None,
         # 處置可複選、覆驗退回紀錄：前端已會顯示，地端先前沒回傳
         "dispositions": [d for d in (f.dispositions or "").split(",") if d],
         "penalty": float(f.penalty) if f.penalty is not None else None,
         "review_note": f.review_note,
+        # 缺失連回開立它的單據（同雲端 shapeFinding）
+        "doc_url": (f"/static/sign.html?kind=inspection&id={f.inspection_id}" if f.inspection_id
+                    else f"/static/sign.html?kind=coordination&id={f.coordination_id}"
+                    if f.coordination_id else None),
     } for f in rows]
 
 
@@ -1081,8 +864,9 @@ async def upload_photo(file: UploadFile = File(...), user=Depends(need_login)):
     path = os.path.join(PHOTO_DIR, name)
     with open(path, "wb") as f:
         f.write(await file.read())
-    # 回傳可直接放進 href 的絕對路徑，與 Netlify 版的回傳格式一致
-    return {"ok": True, "path": "/" + os.path.relpath(path, BASE_DIR).replace("\\", "/")}
+    # 回傳可直接放進 href 的網址（/uploads/<相對 UPLOAD_DIR 的路徑>，由 serve_upload 提供）。
+    # 不能相對 BASE_DIR：UPLOAD_DIR 可用環境變數指到別處，相對路徑會變成 /../../…
+    return {"ok": True, "path": "/uploads/photos/" + name}
 
 
 # ---------------------------------------------------------------------------
@@ -1647,6 +1431,14 @@ def health(db: Session = Depends(get_db)):
         "findings": db.query(Finding).count(),
         "server_time": datetime.now().isoformat(timespec="seconds"),
     }
+
+
+# 搬自雲端 api.mts 的路由（雲端搬回內網，見 docs/搬回內網進度.md）。
+# 掛在最後：同一路徑若 main.py 還留有舊版，舊版會先被比對到——搬過來時要刪掉舊的。
+from . import admin_api, form_options_api, forms_flow, worklog_api  # noqa: E402
+
+for _mod in (forms_flow, form_options_api, worklog_api, admin_api):
+    app.include_router(_mod.router)
 
 
 @app.on_event("startup")

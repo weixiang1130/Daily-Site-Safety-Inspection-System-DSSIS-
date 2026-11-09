@@ -22,14 +22,14 @@ from typing import Optional
 
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, Unicode,
-    UnicodeText, UniqueConstraint, create_engine,
+    UnicodeText, UniqueConstraint, create_engine, text,
 )
 from sqlalchemy.dialects import mssql
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 上傳檔（照片、簽名、PDF、監視器截圖）的根目錄。各模組一律從這裡取，不各自拼路徑
-UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
+UPLOAD_DIR = os.environ.get("UPLOAD_DIR") or os.path.join(BASE_DIR, "uploads")  # 測試站另指資料夾
 
 # --------------------------------------------------------------------------
 # 連線字串
@@ -79,6 +79,9 @@ if IS_SQLITE:
 elif IS_MSSQL:
     # pyodbc 批次寫入加速，僅 mssql+pyodbc 支援，其他方言傳入會直接報錯
     _engine_kwargs["fast_executemany"] = True
+    # 連線池：預設 5＋10 在 20 人同時操作的壓測裡排隊（CPU 都不到兩成，延遲在等連線）
+    _engine_kwargs["pool_size"] = 10
+    _engine_kwargs["max_overflow"] = 20
 
 engine = create_engine(DATABASE_URL, **_engine_kwargs)
 
@@ -198,6 +201,13 @@ class Inspection(Base):
     # 由雲端同步過來的不符合項數。同步只帶彙總、不帶逐項結果——逐項資料量大，
     # 而牆上只需要「幾項不符合」。本機自己填的表單此欄為空，改由 results 計算。
     fail_count = Column(Integer)
+    # 以下三欄對應雲端 migration 013～015，為填報搬回地端預先建好（雲端同步目前不帶）。
+    # 簽名格清單（JSON 文字：SQL Server 沒有 JSONB；格式同雲端 sign_slots）
+    sign_slots = Column(UnicodeText)
+    # 第幾次修改（0＝原版）。修改前的內容存在 form_revisions
+    revision = Column(Integer, nullable=False, default=0)
+    # 最後異動時間。雲端由觸發器維護，這裡由 ORM 的 onupdate 維護
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
     __table_args__ = (
         # 「今日/近 N 日、某工地已交哪些巡檢單」是首頁與儀表板最常見的查詢
@@ -268,6 +278,8 @@ class Finding(Base):
     photo_after = Column(UnicodeText)
     created_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.now)
+    # 最後異動時間（雲端 migration 015；雲端由觸發器維護，這裡由 ORM 維護）
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
     __table_args__ = (
         # 儀表板主查詢：某區間（+某工地）的缺失
@@ -318,8 +330,19 @@ class Signature(Base):
     image_path = Column(Unicode(255), nullable=False)   # 手寫簽名 PNG
     signed_at = Column(DateTime, default=datetime.now)
     signed_ip = Column(Unicode(64))
+    # 多人簽核（雲端 migration 013）：哪張單（'inspection:12'）的哪一格。
+    # 一格只能有一個簽名；舊資料沒有這兩欄，所以唯一索引只管有值的列
+    doc_key = Column(Unicode(48))
+    slot_key = Column(Unicode(48))
+    image_hash = Column(Unicode(64))          # 簽名圖 SHA-256，防同一張圖貼到別格
     inspection = relationship("Inspection", back_populates="signatures")
     coordination = relationship("Coordination", back_populates="signatures")
+
+    __table_args__ = (
+        Index("ux_signatures_doc_slot", "doc_key", "slot_key", unique=True,
+              mssql_where=text("doc_key IS NOT NULL"),
+              sqlite_where=text("doc_key IS NOT NULL")),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -350,6 +373,10 @@ class Coordination(Base):
     created_at = Column(DateTime, default=datetime.now)
     # 同上：由雲端同步過來的出席廠商家數
     attendee_count = Column(Integer)
+    # 同 Inspection：多人簽核、修改版次、異動時間
+    sign_slots = Column(UnicodeText)
+    revision = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
     site = relationship("Site")
     attendees = relationship("CoordinationAttendee", back_populates="coordination",
@@ -437,7 +464,11 @@ class WorkLog(Base):
 # collectors/sync_forms.py 在 SYNC_WORKLOG=true 時增量同步下來。與上面看板用
 # 的 work_logs 是兩回事：work_logs 是本機收集程式直接寫的「今日工作表」，
 # 這四張只由同步寫入、以雲端為準。欄位與雲端同名，分析 SQL 兩邊通用。
-# 不含 LINE 原文與回報人：匯出權杖也打包在工地檢視器裡，只給分析需要的欄位。
+# 同步不帶 LINE 原文與回報人：匯出權杖也打包在工地檢視器裡，只給分析需要的欄位。
+#
+# 搬回內網後改由 /api/v1/ingest/worklog（app/worklog_api.py）直接寫入，這裡成為
+# 正本；reporter、raw 只有推送寫入的列才有。推送與同步（SYNC_WORKLOG）二擇一：
+# 同步以 cloud_id 對帳，會刪掉地端推送的列（見 WorklogReport.cloud_id）。
 # ---------------------------------------------------------------------------
 def _exact_key(length: int):
     """主鍵用的文字欄位：SQL Server 上改用二進位定序。
@@ -453,7 +484,9 @@ def _exact_key(length: int):
 class WorklogReport(Base):
     __tablename__ = "worklog_reports"
     id = Column(Integer, primary_key=True)
-    cloud_id = Column(Integer, nullable=False, unique=True)   # 雲端 worklog_reports.id
+    # 雲端 worklog_reports.id。地端推送新建的列給負數（目前最小值再減一）：
+    # 永遠不會撞到雲端的正整數 id，也不必改既有資料庫的 NOT NULL／UNIQUE 約束
+    cloud_id = Column(Integer, nullable=False, unique=True)
     site_code = Column(Unicode(32))          # 工地代碼（多工地；舊資料同步後補上）
     report_date = Column(Date, nullable=False)
     building = Column(Unicode(32), nullable=False, default="")
@@ -464,7 +497,9 @@ class WorklogReport(Base):
     tasks = Column(UnicodeText)
     reported_at = Column(DateTime)
     message_id = Column(Unicode(64))
-    updated_at = Column(DateTime)            # 雲端最後更新（UTC，僅供對照）
+    reporter = Column(Unicode(128))          # 回報人（LINE 顯示名稱；僅推送寫入）
+    raw = Column(UnicodeText)                # LINE 原文：解析規則改進時可整批重算（僅推送寫入）
+    updated_at = Column(DateTime)            # 最後更新（UTC；同步＝雲端時間，推送＝寫入時間）
     synced_at = Column(DateTime, default=datetime.now)
 
     __table_args__ = (
@@ -493,6 +528,53 @@ class WorklogReject(Base):
     message_id = Column(_exact_key(64), primary_key=True)
     site_code = Column(Unicode(32))
     reported_at = Column(DateTime)
+    reporter = Column(Unicode(128))          # 以下兩欄僅推送寫入（同步不帶）
+    raw = Column(UnicodeText)
+
+
+# ---------------------------------------------------------------------------
+# 填報表單的預設清單與修改紀錄（雲端 migration 012、014）。
+# 目前只有雲端在寫；先在地端建好同樣的表，填報搬回地端時直接接手。
+# ---------------------------------------------------------------------------
+class FormOption(Base):
+    """表單下拉選項：廠商、工種、人員、作業項目、作業內容，依工地累積。"""
+    __tablename__ = "form_options"
+    id = Column(Integer, primary_key=True)
+    # 唯一鍵的文字欄用二進位定序（見 _exact_key）：「電班」與「👷電班」要是兩筆
+    site_code = Column(_exact_key(32), nullable=False)
+    field = Column(_exact_key(16), nullable=False)     # vendor／trade／person／work_item／content
+    value = Column(_exact_key(400), nullable=False)
+    vendor = Column(_exact_key(64), nullable=False, default="")
+    source = Column(_exact_key(16), nullable=False, default="form")
+    n = Column(Integer, nullable=False, default=0)     # 使用次數
+    last_used = Column(Date)
+    active = Column(Boolean, nullable=False, default=True)
+    canonical = Column(Unicode(400))                  # 被改正成哪個值
+    updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint("site_code", "field", "value", "vendor", "source",
+                         name="uq_form_options"),
+        Index("ix_form_options_site_field", "site_code", "field"),
+    )
+
+
+class FormRevision(Base):
+    """表單修改紀錄：每次修改前的完整內容與簽名名單（修改開新版，舊版留存）。"""
+    __tablename__ = "form_revisions"
+    id = Column(Integer, primary_key=True)
+    doc_key = Column(Unicode(48), nullable=False)     # 'inspection:12'／'coordination:12'
+    rev = Column(Integer, nullable=False)             # 這次修改後是第幾次修改
+    reason = Column(UnicodeText, nullable=False)
+    edited_by = Column(Integer, ForeignKey("users.id"))
+    edited_name = Column(Unicode(64))
+    snapshot = Column(UnicodeText, nullable=False)    # 修改前的完整內容與簽名名單（JSON 文字）
+    pdf_path = Column(Unicode(255))                   # 修改前的 PDF（雲端叫 pdf_key）
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint("doc_key", "rev", name="uq_form_revisions_doc"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -799,6 +881,126 @@ def _create_schema():
     _add_missing_columns()
     _widen_text_columns()
     _add_missing_indexes()
+    _backfill_updated_at()
+    _create_views()
+
+
+def _backfill_updated_at():
+    """updated_at 是後來補的欄位，舊列是空的：以複驗／送出／建立時間補上，排序與增量查詢才可靠。"""
+    from sqlalchemy import text as _t
+    # init_db 每支收集程式每次都會跑（截圖每 10 分鐘一次）：先看有沒有空的，沒有就不下 UPDATE
+    stmts = {
+        "findings": "COALESCE(verified_at, fixed_at, created_at)",
+        "inspections": "COALESCE(submitted_at, created_at)",
+        "coordinations": "COALESCE(submitted_at, created_at)",
+    }
+    for table, value in stmts.items():
+        try:
+            with engine.begin() as conn:
+                if conn.execute(_t(f"SELECT 1 FROM {table} WHERE updated_at IS NULL")).first():
+                    conn.execute(_t(f"UPDATE {table} SET updated_at = {value} WHERE updated_at IS NULL"))
+        except Exception as e:                        # noqa: BLE001
+            print(f"[db] 無法補 {table}.updated_at：{e}")
+
+
+# 分析用檢視表（Power BI、Excel 直接連）。只在 SQL Server 建；每次啟動 CREATE OR ALTER，
+# 改這裡重啟就生效。依序建立：v_findings_monthly 依賴 v_findings。
+# 逾期條件須與 Finding.is_overdue、main.finding_stats 一致——改一邊要一起改。
+VIEWS = {
+    # 缺失明細：工地、廠商、表單名稱攤平，附狀態中文、是否未結案／逾期、開了幾天
+    "v_findings": """
+SELECT f.id, 'F' + RIGHT('000000' + CAST(f.id AS varchar(10)), 6) AS finding_no,
+       s.code AS site_code, s.name AS site_name, s.department, f.building,
+       f.source, CAST(f.found_at AS date) AS found_date, f.found_at,
+       f.location, f.hazard_code, f.hazard_label, f.description,
+       v.name AS vendor_name, f.responsible_person, f.severity,
+       f.action_type, f.dispositions, f.due_date, f.status,
+       CASE f.status WHEN 'open' THEN N'改善中' WHEN 'fixed' THEN N'待複驗'
+                     WHEN 'verified' THEN N'已複驗' WHEN 'closed' THEN N'已結案'
+                     ELSE f.status END AS status_label,
+       CASE WHEN f.status IN ('open', 'fixed') THEN 1 ELSE 0 END AS is_unclosed,
+       CASE WHEN f.action_type = 'scheduled' AND f.due_date IS NOT NULL
+                 AND f.status NOT IN ('verified', 'closed')
+                 AND f.due_date < CAST(GETDATE() AS date) THEN 1 ELSE 0 END AS is_overdue,
+       DATEDIFF(day, f.found_at, COALESCE(f.verified_at, GETDATE())) AS days_open,
+       f.fixed_at, f.fix_note, f.verified_at, f.penalty,
+       f.inspection_id, i.form_code, ft.title AS form_title, f.coordination_id,
+       f.created_at, f.updated_at
+FROM findings f
+JOIN sites s ON s.id = f.site_id
+LEFT JOIN vendors v ON v.id = f.vendor_id
+LEFT JOIN inspections i ON i.id = f.inspection_id
+LEFT JOIN form_templates ft ON ft.form_code = i.form_code
+""",
+    # 缺失月統計：工地 × 月份 × 災害類型，開立數、未結案、逾期、平均結案天數
+    "v_findings_monthly": """
+SELECT site_code, site_name, DATEFROMPARTS(YEAR(found_date), MONTH(found_date), 1) AS month,
+       hazard_code, hazard_label,
+       COUNT(*) AS findings, SUM(is_unclosed) AS unclosed, SUM(is_overdue) AS overdue,
+       AVG(CASE WHEN status IN ('verified', 'closed') THEN CAST(days_open AS float) END)
+           AS avg_days_to_close
+FROM v_findings
+GROUP BY site_code, site_name, DATEFROMPARTS(YEAR(found_date), MONTH(found_date), 1),
+         hazard_code, hazard_label
+""",
+    # 已填單據：自主檢查表與協議組織紀錄合成一張清單（對應雲端 /api/records）
+    "v_records": """
+SELECT 'inspection' AS kind, i.id, s.code AS site_code, s.name AS site_name, i.building,
+       i.inspect_date AS doc_date, i.form_code, ft.title AS form_title,
+       COALESCE(i.inspector_name, u.display_name) AS person,
+       i.location, i.vendor_name, i.status, i.revision, i.submitted_at,
+       COALESCE(i.fail_count, (SELECT COUNT(*) FROM inspection_results r
+                               WHERE r.inspection_id = i.id AND r.result = 'fail')) AS fail_count,
+       CAST(NULL AS int) AS attendee_count, i.created_at, i.updated_at
+FROM inspections i
+JOIN sites s ON s.id = i.site_id
+LEFT JOIN form_templates ft ON ft.form_code = i.form_code
+LEFT JOIN users u ON u.id = i.inspector_id
+UNION ALL
+SELECT 'coordination', c.id, s.code, s.name, c.building,
+       c.work_date, NULL, N'每日協議、巡視及處理紀錄', c.recorder_name,
+       NULL, NULL, c.status, c.revision, c.submitted_at,
+       NULL,
+       COALESCE(c.attendee_count, (SELECT COUNT(*) FROM coordination_attendees a
+                                   WHERE a.coordination_id = c.id)),
+       c.created_at, c.updated_at
+FROM coordinations c
+JOIN sites s ON s.id = c.site_id
+""",
+    # 出工日彙總：工地 × 日期 × 棟別 × 廠商（工種明細另見 worklog_trades；
+    # 只有約四成回報有工種人數，且加總常不等於總人數，兩者分開看）
+    "v_worklog_daily": """
+SELECT r.site_code, r.report_date, r.building, r.vendor, r.headcount, r.trade_summary,
+       r.supervisor, r.tasks,
+       (SELECT COUNT(*) FROM worklog_trades t WHERE t.report_id = r.id) AS trade_rows,
+       (SELECT SUM(t.headcount) FROM worklog_trades t WHERE t.report_id = r.id) AS trade_headcount
+FROM worklog_reports r
+""",
+}
+
+
+def _create_views():
+    if not IS_MSSQL:
+        return
+    from sqlalchemy import text as _t
+    # init_db 每支收集程式每次都會跑：內容沒變就不重建，免得每 10 分鐘對正在被
+    # 查詢的檢視表下一次結構鎖。SQL Server 存的定義是送出的原文
+    # （「CREATE OR ALTER」會變成「CREATE」），比對結尾的本文即可
+    try:
+        with engine.connect() as conn:
+            have = dict(conn.execute(_t(
+                "SELECT v.name, m.definition FROM sys.views v "
+                "JOIN sys.sql_modules m ON m.object_id = v.object_id")).all())
+    except Exception:                                 # noqa: BLE001
+        have = {}
+    for name, body in VIEWS.items():
+        if (have.get(name) or "").endswith(body):
+            continue
+        try:
+            with engine.begin() as conn:
+                conn.execute(_t(f"CREATE OR ALTER VIEW {name} AS{body}"))
+        except Exception as e:                        # noqa: BLE001
+            print(f"[db] 無法建立檢視表 {name}：{e}")
 
 
 def _widen_text_columns():
