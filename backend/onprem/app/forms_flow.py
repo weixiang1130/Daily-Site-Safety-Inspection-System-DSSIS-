@@ -1277,7 +1277,9 @@ def edit_doc(kind: str, doc_id: int, payload: Optional[dict] = Body(None),
     if data["status"] == "void":
         fail(409, "這張單已作廢，不能修改")
     if request.method == "GET":
-        return data
+        # 搬遷來的列存伺服器絕對路徑，回給瀏覽器前遮掉（同已填單據清單）；
+        # 原值留給下面 _save_revision 存舊版
+        return {**data, "pdf_key": _public_key(data["pdf_key"])}
     if not _can_alter(user, data["owner"]):
         fail(403, "僅填表人、職安人員或主管可修改")
     b = payload or {}

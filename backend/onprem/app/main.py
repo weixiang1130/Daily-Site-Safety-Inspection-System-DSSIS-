@@ -1315,11 +1315,14 @@ def root():
 # 網址形狀維持 /uploads/...，既有的資料庫路徑不必改。
 @app.get("/uploads/{subpath:path}")
 def serve_upload(subpath: str, user=Depends(need_login)):
-    full = os.path.realpath(os.path.join(UPLOAD_DIR, subpath))
-    # realpath 之後再驗證前綴，.. 與符號連結都繞不出上傳目錄
-    if not full.startswith(os.path.realpath(UPLOAD_DIR) + os.sep):
+    # 磁碟代號（C:、網路磁碟機 Z:）直接擋：網址只會是上傳目錄內的相對路徑
+    if ":" in subpath:
         raise HTTPException(status_code=404, detail="檔案不存在")
-    if not os.path.isfile(full):
+    # 共用 forms_flow 的路徑檢查：先把 \ 轉 /、去掉開頭斜線再 realpath，
+    # 網址帶 %5C%5Chost%5Cshare 時不會變成 UNC 路徑、讓伺服器去連外部主機（洩漏 NTLM）；
+    # realpath 之後驗證前綴，.. 與符號連結都繞不出上傳目錄
+    full = forms_flow._upload_abs("/uploads/" + subpath)
+    if not full or not os.path.isfile(full):
         raise HTTPException(status_code=404, detail="檔案不存在")
     return FileResponse(full)
 
