@@ -69,5 +69,5 @@ logs/
 cloud_budget.json
 wallboard_digest.txt
 
-# 交付資訊處的部署包與 MIS02 草稿（backend/tools/make_deploy_package.py）
+# 部署包預設輸出到 repo 外的 ../交付_資訊處/；用 --out 指到 repo 內時也不進版控
 release/

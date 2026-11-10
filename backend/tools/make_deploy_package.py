@@ -9,7 +9,7 @@
 - 每個包都帶 VERSION.txt（commit、日期），/health 會回報，資訊處與我方都看得到線上是哪一版
 - .cmd 一律 CRLF、.ps1 保留 BOM（git archive 依 .gitattributes 輸出，打包後逐檔檢查）
 
-輸出到 repo 的 release/（已排除於版控）：
+輸出到工作資料夾的 交付_資訊處/（repo 外面，repo 只放可公開的東西；--out 可改）：
     SafetyOps_完整包_<日期>_<commit>.zip
     SafetyOps_差異包_<基準>_<commit>.zip
     MIS02_<日期>_<commit>.md        ← 草稿：二、五、七 要人工補，其餘自動帶
@@ -18,7 +18,8 @@
     python backend/tools/make_deploy_package.py --full                     # 第一次：完整包（HEAD）
     python backend/tools/make_deploy_package.py --base <已部署 commit>      # 之後：差異包
     python backend/tools/make_deploy_package.py --full --ref <commit>      # 指定版本
-同一批還沒送出的包只留一個：重打時舊包改名「已取代_…」。
+同一批還沒送出的包只留一個：重打時舊包改名「已取代_…」並移進 交付_資訊處/已交付歸檔/，
+在那裡的 README.md 帳本記一列（部署確認後也在帳本記上線日期，下次的 --base 從帳本查）。
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "release"
+OUT = ROOT.parent / "交付_資訊處"
 
 # 內網要用的檔案（目錄以 / 結尾）。新增內網功能用到新檔案時要加在這裡
 INCLUDE = [
@@ -123,17 +124,31 @@ def build_zip(ref: str, paths: list[str], dest: Path, version: str) -> None:
         raise SystemExit("打包中止：\n  " + "\n  ".join(problems))
 
 
+def _archive(p: Path, why: str) -> None:
+    """改名「已取代_」移進 已交付歸檔/，並在帳本 README.md 記一列。"""
+    arc = OUT / "已交付歸檔"
+    arc.mkdir(exist_ok=True)
+    dest = arc / ("已取代_" + p.name)
+    p.replace(dest)
+    ledger = arc / "README.md"
+    if not ledger.exists():
+        ledger.write_text("# 已交付歸檔帳本\n\n資訊處手上有哪一版、下次打包的基準，從這裡查。\n\n"
+                          "| 內容 | 版本與基準 | 狀態 |\n|---|---|---|\n", encoding="utf-8")
+    with ledger.open("a", encoding="utf-8") as f:
+        f.write(f"| {dest.name} | — | {why}（{datetime.now():%Y-%m-%d}） |\n")
+
+
 def supersede(kind: str, keep: Path) -> None:
-    """同類舊包改名「已取代」：同一批只留一個包，資訊處才不會套錯。"""
+    """同類舊包移進歸檔：同一批只留一個包，資訊處才不會套錯。"""
     for p in OUT.glob(f"SafetyOps_{kind}_*.zip"):
         if p != keep:
-            p.rename(p.with_name("已取代_" + p.name))
+            _archive(p, f"未送出即被 {keep.name} 取代")
 
 
 def supersede_notes(keep: Path) -> None:
     for p in OUT.glob("MIS02_*.md"):
         if p != keep:
-            p.rename(p.with_name("已取代_" + p.name))
+            _archive(p, f"未送出即被 {keep.name} 取代")
 
 
 def mis02(ref: str, base: str | None, am: list[str], deleted: list[str], pkg: Path) -> str:
@@ -199,7 +214,11 @@ def main() -> int:
     g.add_argument("--full", action="store_true", help="完整包（第一次部署）")
     g.add_argument("--base", help="差異包：已部署的基準 commit")
     ap.add_argument("--ref", default="HEAD", help="要打包的 commit（預設 HEAD）")
+    ap.add_argument("--out", help="輸出資料夾（預設 repo 外的 交付_資訊處/）")
     args = ap.parse_args()
+    global OUT
+    if args.out:
+        OUT = Path(args.out).resolve()
 
     if git("status", "--porcelain", "--", *INCLUDE).strip():
         print("注意：交付範圍內有未提交的變更，**不會**進包（包只看 commit）", file=sys.stderr)
