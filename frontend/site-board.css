@@ -14,7 +14,7 @@
   --good:#4CC38A;--warn:#F0B44C;--bad:#F26D6D;
   --tile:rgba(255,255,255,.03);
   --ease:cubic-bezier(.16,1,.3,1);
-  --font-ui:"Inter","Segoe UI Variable Text","Segoe UI","Noto Sans TC","Microsoft JhengHei","微軟正黑體","PingFang TC",system-ui,sans-serif;
+  --font-ui:"Segoe UI Variable Text","Segoe UI","Noto Sans TC","Microsoft JhengHei","微軟正黑體","PingFang TC",system-ui,sans-serif;
   --text-primary:var(--fg);--text-secondary:var(--fg-subtle);--text-muted:var(--fg-muted);
   --bg-surface:var(--bg-elev);--bg-sunken:var(--tile);--border:var(--line);--border-strong:var(--line-strong);
   color:var(--fg);font-family:var(--font-ui);

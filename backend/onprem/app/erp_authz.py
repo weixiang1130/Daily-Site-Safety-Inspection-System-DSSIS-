@@ -76,9 +76,17 @@ def _odbc_value(v: str) -> str:
 
 
 def _password() -> str:
-    """唯讀帳號密碼放 Windows 使用者變數 FINOPS_PWD（與 FinOps 查詢共用同一個唯讀帳號）。
-    不寫進 .env.onprem 或任何檔案：2026-08 曾因密碼出現在命令列外洩過一次。
-    ERP_DB_PASS 只為正式主機另發服務帳號、改不了使用者變數時保留。"""
+    """ERP 唯讀帳號密碼。
+
+    - 正式主機（APP_ENV 不是 development）：**只讀設定檔的 ERP_DB_PASS**。資訊處只用一個設定檔、
+      不用環境變數；帳號是資訊處另發的服務帳號，密碼由資訊處保管輪替。設定檔用 NTFS 權限限制
+      只有服務帳號與管理員讀得到（setup_onprem_host.ps1 -ServiceAccount 會設）。
+      主機上殘留的 FINOPS_PWD 不採用，否則會靜靜蓋掉設定檔的密碼（守衛另外警告）。
+    - 開發筆電：維持 Windows 使用者變數 FINOPS_PWD（與 FinOps 查詢共用的個人唯讀帳號），
+      沒有才讀 ERP_DB_PASS。2026-08 外洩是因為密碼出現在命令列——防的是命令列、腳本與 git。"""
+    from .config_guard import app_env
+    if app_env() != "development":
+        return os.environ.get("ERP_DB_PASS", "")
     return os.environ.get("FINOPS_PWD", "") or os.environ.get("ERP_DB_PASS", "")
 
 
@@ -87,7 +95,7 @@ def _connect():
     if not configured():
         raise ErpUnavailable("未設定 ERP 資料庫連線（ERP_DB_SERVER／ERP_DB_USER）")
     if not _password():
-        raise ErpUnavailable("找不到 ERP 唯讀帳號密碼（Windows 使用者變數 FINOPS_PWD）")
+        raise ErpUnavailable("找不到 ERP 唯讀帳號密碼（正式主機：設定檔 ERP_DB_PASS；開發筆電：Windows 使用者變數 FINOPS_PWD）")
     import pyodbc
     drivers = pyodbc.drivers()
     drv = os.environ.get("ERP_DB_DRIVER", "").strip() or next(

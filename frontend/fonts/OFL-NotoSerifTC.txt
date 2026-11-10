@@ -1,0 +1,4 @@
+NotoSerifTC-board.woff2
+Subset of Noto Serif TC (variable, wght 200–900) by Google / Adobe.
+Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org
+Subset built by backend/tools/build_board_font.py (ASCII, punctuation, Big5 common + secondary).

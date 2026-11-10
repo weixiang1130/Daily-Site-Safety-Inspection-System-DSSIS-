@@ -181,6 +181,11 @@ if ($DataRoot) {
         Say-Warn " 設定檔還沒有 DATA_DIR，請在 .env.onprem 加一行：DATA_DIR=$DataRoot"
     }
 }
+# 設定檔含 ERP 唯讀密碼等實值：正式主機只讓 SYSTEM、系統管理員與服務帳號讀得到（服務帳號只給讀）
+if ($ServiceAccount -and (Test-Path $envFile) -and -not $CheckOnly) {
+    & icacls $envFile /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' "${ServiceAccount}:R" /Q | Out-Null
+    if ($?) { Say-Ok '.env.onprem 權限：只有 SYSTEM、系統管理員可改，服務帳號唯讀' } else { Say-Bad ' 設定 .env.onprem 檔案權限失敗' }
+}
 if ($envText0 -match '(?m)^\s*DATA_DIR\s*=\s*\S') {
     Say-Ok '設定檔已指定 DATA_DIR（照片、日誌、備份放資料根目錄）'
 } else {

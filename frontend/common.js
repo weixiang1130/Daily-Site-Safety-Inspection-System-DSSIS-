@@ -1073,14 +1073,18 @@ async function signOut() {
    - 時間到不自己呼叫登出，而是問伺服器：伺服器也判定閒置才回登入頁。登入狀態是整個瀏覽器
      共用的，一個分頁擅自登出會把正在別的分頁填表的人一起登出。
    - 不收 scroll 事件：看板自動捲動也會觸發；人的捲動已由滾輪、觸控、鍵盤涵蓋。
-   看板、即時六格的定時輪詢不算活動，開著不動照樣會登出；公開看板登出後仍可顯示。 */
+   看板、即時六格的定時輪詢不算活動，開著不動照樣會登出；戰情室大螢幕請用設定檔 BOARD_ACCOUNTS
+   列出的看板專用帳號登入（不閒置登出）。 */
 (async function idleWatch() {
   if (/\/index\.html$/.test(location.pathname)) return;
   const b = await loadBranding();
   const mins = b && b.idle_minutes;
   if (!mins) return;
   const who = async () => (await fetch('/api/me', { credentials: 'same-origin' }).then(r => r.json())).user;
-  try { if (!await who()) return; } catch (e) { return; }
+  try {
+    const me = await fetch('/api/me', { credentials: 'same-origin' }).then(r => r.json());
+    if (!me.user || me.board) return;                   // 看板專用帳號（BOARD_ACCOUNTS）不閒置登出
+  } catch (e) { return; }
   const LIMIT = mins * 60 * 1000, KEY = 'idleLast';
   const shared = () => { try { return Number(localStorage.getItem(KEY)) || 0; } catch (e) { return 0; } };
   let last = Date.now(), wrote = 0, pinged = Date.now();

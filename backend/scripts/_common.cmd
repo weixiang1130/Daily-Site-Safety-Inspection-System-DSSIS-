@@ -2,7 +2,7 @@
 rem Shared setup for every run_*.cmd. Keep ASCII-only. Sets LOGDIR, PY and CFG_* values.
 rem The only configuration is the settings file .env.onprem in the app root (IT policy:
 rem one settings file, no environment variables). Keys read here: LOG_DIR, DATA_DIR,
-rem PUBLIC_DASHBOARD. Write them as KEY=value with no spaces around the equals sign.
+rem PUBLIC_DASHBOARD (informational). Write them as KEY=value with no spaces around the equals sign.
 set "CFG=%~dp0..\..\.env.onprem"
 set "CFG_LOG_DIR="
 set "CFG_DATA_DIR="

@@ -6,8 +6,9 @@ serve.py 啟動前呼叫 check()：
 
 - APP_ENV 不是 development（正式、測試主機）時：
   - **危險組態拒絕啟動**：SECRET_KEY 沒設或仍是範本字、資料庫退回 SQLite、資料根目錄沒設
+  - **危險組態**另含：設了 ERP 連線卻沒有設定檔的 ERP_DB_PASS（全員查不到權限）
   - **可疑組態印警告、照常啟動**：仍連 LocalDB、只聽本機、沒有 HTTPS、AUTH_MODE 不是 ad、
-    看板免登入、沒設備份、內網填報開關沒寫
+    看板免登入、沒設備份、內網填報開關沒寫、主機殘留環境變數 FINOPS_PWD
 - 逃生開關 ALLOW_INSECURE_CONFIG=true：危險組態也照常啟動，但每次啟動都點名警告
   （試裝時打開很容易一路帶進正式環境）。
 - 判定用「不是 development」而不是「是 production」：取名 Prod、Staging、UAT 都會被檢查。
@@ -61,6 +62,10 @@ def check() -> tuple[list[str], list[str]]:
         danger.append("DATA_DIR 沒設：照片、簽名、PDF 會寫進程式資料夾，換版或覆蓋時可能一起被刪。"
                       "請設 DATA_DIR（例 D:\\SafetyOps\\data）")
 
+    if _get("ERP_DB_SERVER") and not _get("ERP_DB_PASS"):
+        danger.append("有設 ERP_DB_SERVER 但設定檔沒有 ERP_DB_PASS：正式環境只讀設定檔的密碼，"
+                      "所有公司帳號登入都會因查不到 ERP 權限而失敗（只有手動開通的帳號進得去）")
+
     server = _get("MSSQL_SERVER").lower()
     if not _get("DATABASE_URL") and (not server or "localdb" in server):
         warn.append("資料庫仍是 LocalDB：要有人登入才會啟動，主機登出後服務與排程會靜靜全部失敗。"
@@ -75,6 +80,9 @@ def check() -> tuple[list[str], list[str]]:
         warn.append("PUBLIC_DASHBOARD=true：任何連得到這台的人不用登入就看得到看板與缺失")
     if not (_get("BACKUP_DIR") or _get("DATA_DIR")):
         warn.append("沒設備份位置（BACKUP_DIR 或 DATA_DIR）：資料庫沒有每日備份")
+    if _get("FINOPS_PWD"):
+        warn.append("主機上有環境變數 FINOPS_PWD（開發筆電用）：正式環境不採用，ERP 密碼只讀設定檔的 "
+                    "ERP_DB_PASS。請刪掉這個環境變數，免得之後有人以為改它就生效")
     if not _get("FORMS_ONPREM"):
         warn.append("FORMS_ONPREM 沒寫：內網填報維持關閉（切換日由 cutover.ps1 設定）")
     return danger, warn

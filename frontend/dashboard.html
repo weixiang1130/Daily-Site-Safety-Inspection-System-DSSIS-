@@ -4,11 +4,8 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light">
 <!-- 看板採報紙風格（site-board-news.css 疊在 site-board.css 的版面之上）。
-     字型：連不上網路時退回系統襯線字（新細明體），版面不受影響。字型表用
-     media="print"＋onload 非阻塞載入——一般 <link> 在連不上 Google 的內網電腦上
-     會讓整頁空白到逾時才出現。 -->
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@400;700;900&family=Lora:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;600&family=Inter:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
+     字型：中文襯線字由專案自帶（fonts/NotoSerifTC-board.woff2，見 site-board-news.css），
+     拉丁字與數字用 Windows 內建字型，不向外部要字型——內網連不到外網也一模一樣。 -->
 <title>工地安全戰情室</title><link rel="stylesheet" href="/static/brand.css"><link rel="stylesheet" href="/static/site-board.css"><link rel="stylesheet" href="/static/site-board-news.css">
 </head><body class="site-board">
 <!-- 版面：版頭（公司標誌｜工安標誌＋戰情室名稱、工地／日期／更新狀態｜參考讀數｜

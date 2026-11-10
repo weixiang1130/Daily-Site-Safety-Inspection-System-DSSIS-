@@ -88,6 +88,15 @@ BUILDING_LABELS = _env_pairs("BUILDING_LABELS")
 # 閒置自動登出（分鐘，0＝不限）。只算「人的動作」：換頁、送出表單、網頁回報的滑鼠鍵盤活動
 # （/api/activity）。看板、即時六格那種定時輪詢不算，否則開著就永遠不會登出。
 SESSION_IDLE_MINUTES = int(os.environ.get("SESSION_IDLE_MINUTES", "10") or 0)
+# 看板專用帳號（逗號分隔，不分大小寫）：戰情室大螢幕那台電腦用這個網域帳號登入，Windows 自動登入、
+# 不受閒置登出——一般帳號閒置 10 分鐘會被登出，而且登出後刻意不再自動登入，牆上會停在登入頁。
+# 只免閒置，權限照該帳號的角色（建議給唯讀的看板帳號）；12 小時上限照舊（之後自動重新登入）
+BOARD_ACCOUNTS = {x.strip().lower() for x in os.environ.get("BOARD_ACCOUNTS", "").split(",") if x.strip()}
+
+
+def is_board_account(username) -> bool:
+    u = (username or "").lower()
+    return bool(u) and (u in BOARD_ACCOUNTS or u.split("\\")[-1] in BOARD_ACCOUNTS)
 FORMS_ONPREM = forms_onprem()   # 寫入路由另由 deps.need_forms_onprem 在伺服器端擋
 BRANDING = {
     "system_name": os.environ.get("SYSTEM_NAME", "職安填報系統"),
@@ -140,7 +149,11 @@ app = FastAPI(title=BRANDING["system_name"], version="0.1.0")
 # 壓過的，再壓一次只省 0.05% 卻要花 30ms，排除。
 import starlette.middleware.gzip as _gzip  # noqa: E402
 _gzip.DEFAULT_EXCLUDED_CONTENT_TYPES = tuple(_gzip.DEFAULT_EXCLUDED_CONTENT_TYPES) + (
-    "image/", "application/pdf")
+    "image/", "application/pdf", "font/")
+# 看板自帶的字型（frontend/fonts/*.woff2）：Windows 的 mimetypes 不一定認得，會被當成 text/plain
+# 送出、還被 gzip 白壓一次
+import mimetypes  # noqa: E402
+mimetypes.add_type("font/woff2", ".woff2")
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 # 登入中的帳號每隔這麼久重讀一次資料庫：停用、改角色不必等對方重新登入
 SESSION_RECHECK_SECONDS = 60
@@ -180,7 +193,7 @@ class IdleSessionMiddleware(BaseHTTPMiddleware):
             elif now - (sess.get("iat") or 0) > SESSION_MAX_SECONDS:
                 print(f"[auth] 登入超過 {SESSION_MAX_SECONDS // 3600} 小時，請重新登入：{name}")
                 _end_session(sess)
-            elif SESSION_IDLE_MINUTES and now - seen > SESSION_IDLE_MINUTES * 60:
+            elif SESSION_IDLE_MINUTES and now - seen > SESSION_IDLE_MINUTES * 60 and not is_board_account(name):
                 print(f"[auth] 閒置逾 {SESSION_IDLE_MINUTES} 分鐘，自動登出：{name}")
                 _end_session(sess)
             else:
@@ -611,7 +624,9 @@ def logout(request: Request):
 
 @app.get("/api/me")
 def me(request: Request):
-    return {"user": current_user(request)}
+    user = current_user(request)
+    # board：看板專用帳號（BOARD_ACCOUNTS），前端不啟動閒置登出
+    return {"user": user, "board": bool(user) and is_board_account(user.get("username"))}
 
 
 @app.get("/api/whoami")
