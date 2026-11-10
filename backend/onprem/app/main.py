@@ -729,27 +729,9 @@ def get_form(form_code: str, db: Session = Depends(get_db), user=Depends(need_lo
     }
 
 
-# 巡檢單、協議表的填單／清單／PDF、簽核、修改、已填單據：見 forms_flow.py（搬自雲端）
-
-
-@app.get("/api/inspections/{insp_id}")
-def get_inspection(insp_id: int, db: Session = Depends(get_db), user=Depends(need_login)):
-    i = db.get(Inspection, insp_id)
-    if not i:
-        raise HTTPException(404, "查無此單")
-    return {
-        "id": i.id, "site": i.site.name, "form_title": i.form.title,
-        "inspect_date": i.inspect_date.isoformat(), "location": i.location,
-        "weather": i.weather, "inspector": i.inspector_name or i.inspector.display_name, "status": i.status,
-        "results": [{"seq": r.item.seq, "category": r.item.category, "text": r.item.text,
-                     "result": r.result, "remark": r.remark}
-                    for r in sorted(i.results, key=lambda x: x.item.seq)],
-        "findings": [{"id": f.id, "description": f.description,
-                      "hazard_label": f.hazard_label, "status": f.status}
-                     for f in i.findings],
-        "pdf_url": f"/api/inspections/{i.id}/pdf" if i.pdf_path else None,
-    }
-
+# 巡檢單、協議表的填單／清單／PDF、簽核、修改、已填單據：見 forms_flow.py（搬自雲端）。
+# 舊版單張讀取 GET /api/inspections/{id} 已移除（2026-11-10）：沒有畫面或工具使用，
+# 讀單一律走簽核頁、修改頁的 /api/sign、/api/edit
 
 # ==========================================================================
 # 缺失
@@ -798,6 +780,8 @@ def list_findings(site_id: int = None, status: str = None, overdue: bool = False
             f"/static/sign.html?kind=inspection&id={f.inspection_id}" if f.inspection_id
             else f"/static/sign.html?kind=coordination&id={f.coordination_id}"
             if f.coordination_id else None),
+        # 雲端同步來、內網還沒切換：正本在雲端，這裡只能看（見 _guard_cloud_finding）
+        "cloud_locked": bool(f.cloud_id) and not FORMS_ONPREM,
     } for f in rows]
 
 
@@ -826,11 +810,22 @@ def create_finding(payload: dict = Body(...), db: Session = Depends(get_db),
     return {"ok": True, "finding_id": f.id}
 
 
+def _guard_cloud_finding(f) -> None:
+    """還沒切換到內網填報（FORMS_ONPREM 關）時，從雲端同步來的缺失正本在雲端：
+    在內網回報改善、覆驗，雲端不會知道，兩邊從此不一致；雲端那筆之後一有更新，
+    同步（每天 10:00、18:00）又會把內網的修改蓋回雲端的值。所以只能看，改要到手機版（雲端）。
+    切換後（FORMS_ONPREM 開）內網就是正本，照常可改。內網自己開的缺失（監視器、缺失清單開立）不受影響。"""
+    if f is not None and f.cloud_id and not FORMS_ONPREM:
+        raise HTTPException(409, "這筆缺失來自手機填報（雲端），請到手機版處理；內網切換後即可在這裡處理")
+
+
 @app.post("/api/findings/{fid}/fix")
 def fix_finding(fid: int, payload: dict = Body(...), db: Session = Depends(get_db),
                 user=Depends(need_login)):
-    if not db.get(Finding, fid):
+    f = db.get(Finding, fid)
+    if not f:
         raise HTTPException(404, "查無此缺失")
+    _guard_cloud_finding(f)
     note = str(payload.get("fix_note") or "").strip()
     photo = payload.get("photo_after") or None
     if not note and not photo:
@@ -853,8 +848,10 @@ def fix_finding(fid: int, payload: dict = Body(...), db: Session = Depends(get_d
 def verify_finding(fid: int, db: Session = Depends(get_db), user=Depends(need_login)):
     if user["role"] not in ("safety", "manager", "admin"):
         raise HTTPException(403, "僅職安人員或主管可複驗")
-    if not db.get(Finding, fid):
+    f = db.get(Finding, fid)
+    if not f:
         raise HTTPException(404, "查無此缺失")
+    _guard_cloud_finding(f)
     # 只能對「待複驗」的缺失按（同雲端）：另一人剛退回、或還在改善中的，
     # 舊頁面上的「覆驗通過」不能把沒改善的缺失直接結案
     n = (db.query(Finding).filter(Finding.id == fid, Finding.status == "fixed")
@@ -879,6 +876,7 @@ def reject_finding(fid: int, payload: dict = Body(...), db: Session = Depends(ge
     f = db.get(Finding, fid)
     if not f:
         raise HTTPException(404, "查無此缺失")
+    _guard_cloud_finding(f)
     if f.status != "fixed":
         raise HTTPException(409, "只能退回「待複驗」的缺失")
     # 與雲端相同：前次改善說明與照片移進紀錄，下次回報才不會沿用被退回的照片

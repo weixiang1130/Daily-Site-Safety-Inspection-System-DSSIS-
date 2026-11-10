@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""系統管理（限管理員）：工地、廠商、本機帳號密碼、刪除測試單據。
+"""系統管理（限管理員）：工地、廠商、本機帳號密碼、刪除「已停用工地」的測試單據。
 
 搬自雲端 api.mts 的 /api/admin/*（見 docs/搬回內網進度.md）。工地、廠商與帳號的
 實際名稱都屬公司資料，一律在此以 API 維護，不寫進程式碼或版控。
@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from sqlalchemy import case
 from sqlalchemy.orm import Session
 
-from .auth import AD_AUTO_MARK, AD_PASSWORD_MARK, hash_password
+from .auth import AD_AUTO_MARK, AD_PASSWORD_MARK, current_user, hash_password
 from .db import (CctvHazardCheck, Coordination, Finding, Inspection, Signature, Site, User,
                  Vendor)
 from .deps import get_db, need_forms_onprem, need_login
@@ -161,10 +161,18 @@ def admin_password(payload: dict = Body(...), db: Session = Depends(get_db)):
 
 
 # ---------------------------------------------------------------------------
-# 刪除單據與缺失：清除測試資料用（tools/purge_demo_data.py）。
-# 正式缺失請走複驗結案而非刪除，以保留稽核軌跡。外鍵都沒有 ON DELETE CASCADE，
+# 刪除單據與缺失：只給「清除示範／測試資料」用（tools/purge_demo_data.py），
+# **只能刪已停用工地上的資料**。正式工地一律走作廢（單據）或複驗結案（缺失），
+# 保留稽核軌跡——業務規則「作廢不真刪」，這裡不能成為繞過它的後門。
+# 每刪一筆在服務日誌記一行（誰、刪了哪一筆、哪個工地）。外鍵都沒有 ON DELETE CASCADE，
 # 子紀錄先手動清掉；監視器查核紀錄留著、只解除與缺失的連結。
 # ---------------------------------------------------------------------------
+def _demo_site_only(db: Session, site_id, what: str, request: Request) -> None:
+    site = db.get(Site, site_id) if site_id else None
+    if site is None or site.active:
+        raise HTTPException(409, "只能刪除已停用工地（示範／測試）的資料；正式工地的單據請用作廢、缺失請走覆驗結案")
+    user = current_user(request) or {}
+    print(f"[admin] 刪除測試資料 {what}（工地 {site.code}）by {user.get('username') or '?'}", flush=True)
 def _delete_findings(db: Session, *conds):
     ids = [i for (i,) in db.query(Finding.id).filter(*conds).all()]
     for i in range(0, len(ids), 500):
@@ -176,14 +184,22 @@ def _delete_findings(db: Session, *conds):
 
 
 @router.api_route("/api/admin/findings/{fid:int}", methods=["DELETE", "POST"])
-def admin_delete_finding(fid: int, db: Session = Depends(get_db)):
+def admin_delete_finding(fid: int, request: Request, db: Session = Depends(get_db)):
+    f = db.get(Finding, fid)
+    if f is None:
+        return {"ok": True}                    # 已不存在：冪等
+    _demo_site_only(db, f.site_id, f"缺失 #{fid}", request)
     _delete_findings(db, Finding.id == fid)
     db.commit()
     return {"ok": True}
 
 
 @router.api_route("/api/admin/coordinations/{cid:int}", methods=["DELETE", "POST"])
-def admin_delete_coordination(cid: int, db: Session = Depends(get_db)):
+def admin_delete_coordination(cid: int, request: Request, db: Session = Depends(get_db)):
+    c0 = db.get(Coordination, cid)
+    if c0 is None:
+        return {"ok": True}
+    _demo_site_only(db, c0.site_id, f"協議表 #{cid}", request)
     _delete_findings(db, Finding.coordination_id == cid)
     db.query(Signature).filter(Signature.doc_key == f"coordination:{cid}") \
         .delete(synchronize_session=False)
@@ -195,7 +211,11 @@ def admin_delete_coordination(cid: int, db: Session = Depends(get_db)):
 
 
 @router.api_route("/api/admin/inspections/{iid:int}", methods=["DELETE", "POST"])
-def admin_delete_inspection(iid: int, db: Session = Depends(get_db)):
+def admin_delete_inspection(iid: int, request: Request, db: Session = Depends(get_db)):
+    i0 = db.get(Inspection, iid)
+    if i0 is None:
+        return {"ok": True}
+    _demo_site_only(db, i0.site_id, f"自主檢查表 #{iid}", request)
     _delete_findings(db, Finding.inspection_id == iid)
     db.query(Signature).filter(Signature.doc_key == f"inspection:{iid}") \
         .delete(synchronize_session=False)

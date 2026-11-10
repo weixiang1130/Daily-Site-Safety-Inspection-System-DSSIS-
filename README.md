@@ -74,7 +74,7 @@ safety-ops/
 | 重新產生表單定義 | `python backend/tools/extract_forms.py <docx>` |
 | 重新產生 migration | `python backend/tools/gen_migrations.py` |
 | 匯入工地主檔 | `BASE=<網址> python backend/tools/import_sites.py` |
-| 端到端測試 | `python backend/tools/e2e_test.py` |
+| 端到端測試（內網版驗收） | 先開測試站 `backend\scriptsun_test_server.cmd 8010`，再 `python backend/tools/e2e_onprem.py`（會清空 `SafetyOps_Test`） |
 
 ---
 

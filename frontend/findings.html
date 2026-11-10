@@ -246,6 +246,11 @@ async function load() {
   ROWS = new Map(rows.map(f => [f.id, f]));
   const actions = f => {
     const b = [];
+    // 雲端同步來、內網還沒切換：正本在雲端，這裡只能看
+    if (f.cloud_locked) {
+      if (f.status === 'open' || f.status === 'fixed') b.push('<span class="muted" title="內網切換後即可在這裡處理">請到手機版處理</span>');
+      return b.length ? `<div class="act-btns">${b.join('')}</div>` : '';
+    }
     if (f.status === 'open') b.push(`<button class="ghost" onclick="openFix(${f.id})">回報改善</button>`);
     if (f.status === 'fixed' && canVerify) {
       b.push(`<button class="ghost" onclick="verify(${f.id})">覆驗通過</button>`);
