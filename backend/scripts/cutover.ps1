@@ -36,7 +36,7 @@ param(
     [string]$Mode = 'Check',
     [switch]$Apply,
     [string]$EnvFile = '',
-    [int]$Port = 8000,
+    [int]$Port = 0,
     # 測試用：不碰排程、不重啟服務、不跑備份與搬遷，只改設定檔與狀態檔
     [switch]$SkipSystem
 )
@@ -46,11 +46,11 @@ $Root    = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Scripts = Join-Path $Root 'backend\scripts'
 $Tools   = Join-Path $Root 'backend\tools'
 $Onprem  = Join-Path $Root 'backend\onprem'
-$Logs    = Join-Path $Root 'logs'
 if (-not $EnvFile) { $EnvFile = Join-Path $Root '.env.onprem' }
 # 狀態檔跟著設定檔放（.env.onprem.cutover_state.json，已被 .gitignore 的 .env.* 排除）
 $StateFile = "$EnvFile.cutover_state.json"
-New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+# 日誌在資料根目錄（DATA_DIR\logs，由 app.paths 決定）；這裡不在程式資料夾建 logs\
+$LogHint = '日誌資料夾（DATA_DIR\logs）'
 $env:PYTHONIOENCODING = 'utf-8'
 # 正式主機用程式自己的虛擬環境（安裝腳本建立），沒有才用系統 python
 $Py = Join-Path $Root '.venv\Scripts\python.exe'
@@ -88,6 +88,9 @@ function Backup-EnvFile {
     # 複製出來的檔案會繼承資料夾權限（通常 Users 可讀），裡面有 ERP 密碼等實值：套回原檔的 ACL
     try { Set-Acl -Path $dst -AclObject (Get-Acl $EnvFile) } catch { Say-Warn "設定檔備份 $dst 無法套用原檔權限，請手動限制或刪除" }
 }
+# 服務埠：沒用 -Port 指定就照設定檔的 PORT（與 app.serve 相同，預設 8000）。
+# 寫死 8000 的話，資訊處改了 PORT 時重啟會找不到服務、白等 2 分鐘後誤報失敗
+if (-not $Port) { $p = Get-EnvValue 'PORT'; $Port = if ($p -match '^\d+$') { [int]$p } else { 8000 } }
 function Flag([string]$key) { $v = Get-EnvValue $key; if ($null -eq $v) { '(未設定)' } else { $v } }
 function UserVarSet([string]$n) { [bool]([Environment]::GetEnvironmentVariable($n, 'Process') -or [Environment]::GetEnvironmentVariable($n, 'User')) }
 
@@ -120,7 +123,7 @@ function Restart-Server {
         Start-Sleep 2
         if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { Say-Ok '服務已重新啟動'; return }
     }
-    Stop-Here '服務 2 分鐘內沒有起來，請看 logs\server.log'
+    Stop-Here "服務 2 分鐘內沒有起來，請看${LogHint}的 server.log"
 }
 
 function Probe-Forms([bool]$expectOpen) {
@@ -134,7 +137,7 @@ function Probe-Forms([bool]$expectOpen) {
         Invoke-WebRequest "${scheme}://${hostName}:$Port/api/sign/pending" -UseBasicParsing -TimeoutSec 20 | Out-Null
         $code = 200
     } catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 } }
-    if ($code -eq 0) { Say-Warn '連不到內網服務，請看 logs\server.log'; return }
+    if ($code -eq 0) { Say-Warn "連不到內網服務，請看${LogHint}的 server.log"; return }
     # 開放時未登入回 401；關著時回 404
     $open = ($code -ne 404)
     if ($open -eq $expectOpen) { Say-Ok "簽核入口狀態正確（HTTP $code）" }
@@ -246,7 +249,7 @@ if ($Mode -eq 'Switch') {
     Say-Todo '手機入口網址與 QR code 改指內網 → 公告開放填報'
     Say-Todo 'GitHub：停用 wallboard-external 工作流程；Netlify：停用 wallboard-tick 排程函式'
     Say-Todo '雲端保留唯讀一個月後關閉；撤銷 NETLIFY_BLOBS_TOKEN；停用只在雲端用的本機帳號'
-    Say-Todo '出工推送：明天確認 logs\push_worklog.log 有寫入'
+    Say-Todo "出工推送：明天確認${LogHint}的 push_worklog.log 有寫入"
     exit 0
 }
 
