@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from .db import (SessionLocal, Site, WorklogReject, WorklogReport, WorklogTrade,
                  WorklogTradeAlias)
-from .deps import get_db, need_login
+from .deps import get_db, need_forms_onprem, need_login
 
 router = APIRouter()
 
@@ -351,7 +351,7 @@ def _refresh_form_options(db: Session, sites):
             print(f"[form-options] {code} 重算失敗：{e}")
 
 
-@router.post("/api/v1/ingest/worklog")
+@router.post("/api/v1/ingest/worklog", dependencies=[Depends(need_forms_onprem)])
 async def ingest_worklog(request: Request):
     """出工資料庫：收集程式推送最近 14 天（首次為全部歷史）的解析結果。
 
@@ -443,7 +443,7 @@ def worklog_trades(request: Request, db: Session = Depends(get_db)):
         media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
-@router.post("/api/worklog/trade-aliases")
+@router.post("/api/worklog/trade-aliases", dependencies=[Depends(need_forms_onprem)])
 async def worklog_trade_aliases(request: Request):
     """工種歸類：{aliases: [{trade, trade_group}]}；trade_group 空白＝移除歸類。"""
     _need(request, ("admin", "manager"), "僅管理員或主管可維護工種歸類")

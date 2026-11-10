@@ -47,6 +47,7 @@ from .db import (
 )
 from .pdf import build_cctv_check_pdf
 from .site_board import CCTV_MODES, board_payload, validate_config
+from .deps import forms_onprem  # noqa: E402
 
 NOT_SUBMITTED = ("draft", "signing", "void")
 
@@ -86,7 +87,7 @@ BUILDING_LABELS = _env_pairs("BUILDING_LABELS")
 # 閒置自動登出（分鐘，0＝不限）。只算「人的動作」：換頁、送出表單、網頁回報的滑鼠鍵盤活動
 # （/api/activity）。看板、即時六格那種定時輪詢不算，否則開著就永遠不會登出。
 SESSION_IDLE_MINUTES = int(os.environ.get("SESSION_IDLE_MINUTES", "10") or 0)
-FORMS_ONPREM = os.environ.get("FORMS_ONPREM", "").strip().lower() == "true"
+FORMS_ONPREM = forms_onprem()   # 寫入路由另由 deps.need_forms_onprem 在伺服器端擋
 BRANDING = {
     "system_name": os.environ.get("SYSTEM_NAME", "職安填報系統"),
     "war_room_name": os.environ.get("WAR_ROOM_NAME", "職安戰情室"),
@@ -207,14 +208,25 @@ class IdleSessionMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _session_user(u) -> dict:
+    """存進 session 的登入者。登入與每分鐘重查（_reload_session_user）共用這一份欄位。
+
+    personal＝公司 AD 個人帳號（一人一號）。只有這種帳號，填單時檢查／紀錄／查核人員
+    才帶登入者姓名；AD 模式下照樣登得進來的本機帳號（admin、共用帳號）帶的會是帳號名稱。
+    """
+    from .auth import AD_AUTO_MARK, AD_PASSWORD_MARK
+    return {"id": u.id, "username": u.username, "name": u.display_name,
+            "role": u.role, "site_id": u.site_id, "employee_no": u.employee_no,
+            "personal": u.password_hash in (AD_PASSWORD_MARK, AD_AUTO_MARK)}
+
+
 def _reload_session_user(user_id: int):
     db = SessionLocal()
     try:
         u = db.get(User, user_id)
         if not u or not u.active:
             return None
-        return {"id": u.id, "username": u.username, "name": u.display_name,
-                "role": u.role, "site_id": u.site_id, "employee_no": u.employee_no}
+        return _session_user(u)
     finally:
         db.close()
 
@@ -520,8 +532,7 @@ def _start_session(request: Request, user, via: str = "password"):
     _end_session(request.session)                       # 同一個瀏覽器換人登入：舊的登入作廢
     now = int(time.time())
     request.session.update({
-        "user": {"id": user.id, "username": user.username, "name": user.display_name,
-                 "role": user.role, "site_id": user.site_id, "employee_no": user.employee_no},
+        "user": _session_user(user),
         "sid": secrets.token_urlsafe(16),               # 登出時記下，舊 cookie 再出現就作廢
         "iat": now, "seen": now, "chk": now,
         "via": via,                                     # windows＝自動登入（升管理員時要重新輸入密碼）
@@ -765,10 +776,12 @@ def list_findings(site_id: int = None, status: str = None, overdue: bool = False
         "dispositions": [d for d in (f.dispositions or "").split(",") if d],
         "penalty": float(f.penalty) if f.penalty is not None else None,
         "review_note": f.review_note,
-        # 缺失連回開立它的單據（同雲端 shapeFinding）
-        "doc_url": (f"/static/sign.html?kind=inspection&id={f.inspection_id}" if f.inspection_id
-                    else f"/static/sign.html?kind=coordination&id={f.coordination_id}"
-                    if f.coordination_id else None),
+        # 缺失連回開立它的單據（同雲端 shapeFinding）。切換前單據頁不開放（簽核路由回 404），
+        # 給了連結只會點到錯誤頁，所以不給
+        "doc_url": None if not FORMS_ONPREM else (
+            f"/static/sign.html?kind=inspection&id={f.inspection_id}" if f.inspection_id
+            else f"/static/sign.html?kind=coordination&id={f.coordination_id}"
+            if f.coordination_id else None),
     } for f in rows]
 
 
@@ -800,14 +813,23 @@ def create_finding(payload: dict = Body(...), db: Session = Depends(get_db),
 @app.post("/api/findings/{fid}/fix")
 def fix_finding(fid: int, payload: dict = Body(...), db: Session = Depends(get_db),
                 user=Depends(need_login)):
-    f = db.get(Finding, fid)
-    if not f:
+    if not db.get(Finding, fid):
         raise HTTPException(404, "查無此缺失")
-    f.fixed_at = datetime.now()
-    f.fix_note = payload.get("fix_note")
-    f.photo_after = payload.get("photo_after") or f.photo_after
-    f.status = "fixed"
+    note = str(payload.get("fix_note") or "").strip()
+    photo = payload.get("photo_after") or None
+    if not note and not photo:
+        raise HTTPException(400, "請附改善後照片或改善說明")
+    # 狀態條件寫在 UPDATE 裡（同雲端）：另一人剛覆驗結案時，舊頁面送來的改善回報
+    # 不能把已結案的缺失拉回待複驗
+    vals = {"fixed_at": datetime.now(), "fix_note": note or None, "status": "fixed",
+            "updated_at": datetime.now()}
+    if photo:
+        vals["photo_after"] = photo
+    n = (db.query(Finding).filter(Finding.id == fid, Finding.status.in_(("open", "fixed")))
+         .update(vals, synchronize_session=False))
     db.commit()
+    if not n:
+        raise HTTPException(409, "這筆缺失已結案，不能再回報改善")
     return {"ok": True}
 
 
@@ -815,13 +837,16 @@ def fix_finding(fid: int, payload: dict = Body(...), db: Session = Depends(get_d
 def verify_finding(fid: int, db: Session = Depends(get_db), user=Depends(need_login)):
     if user["role"] not in ("safety", "manager", "admin"):
         raise HTTPException(403, "僅職安人員或主管可複驗")
-    f = db.get(Finding, fid)
-    if not f:
+    if not db.get(Finding, fid):
         raise HTTPException(404, "查無此缺失")
-    f.verifier_id = user["id"]
-    f.verified_at = datetime.now()
-    f.status = "closed"
+    # 只能對「待複驗」的缺失按（同雲端）：另一人剛退回、或還在改善中的，
+    # 舊頁面上的「覆驗通過」不能把沒改善的缺失直接結案
+    n = (db.query(Finding).filter(Finding.id == fid, Finding.status == "fixed")
+         .update({"verifier_id": user["id"], "verified_at": datetime.now(), "status": "closed",
+                  "updated_at": datetime.now()}, synchronize_session=False))
     db.commit()
+    if not n:
+        raise HTTPException(409, "只能複驗「待複驗」的缺失，請先回報改善")
     return {"ok": True}
 
 

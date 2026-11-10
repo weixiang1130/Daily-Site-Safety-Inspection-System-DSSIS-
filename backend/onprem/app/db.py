@@ -31,6 +31,39 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 上傳檔（照片、簽名、PDF、監視器截圖）的根目錄。各模組一律從這裡取，不各自拼路徑
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR") or os.path.join(BASE_DIR, "uploads")  # 測試站另指資料夾
 
+
+def utf16_len(s: str) -> int:
+    """SQL Server NVARCHAR(n) 的 n 是 UTF-16 單位：emoji、擴充區漢字（𠮷）一個字算 2。"""
+    return len(s.encode("utf-16-le")) // 2
+
+
+def cut_nvarchar(s: str, n: int) -> str:
+    """依 NVARCHAR(n) 截斷，不切開半個字。用 len(s) 截，含 emoji 的值截完仍超長，
+    寫入時「String or binary data would be truncated」——填單是 500、搬遷是整批回滾。"""
+    if utf16_len(s) <= n:
+        return s
+    out, used = [], 0
+    for ch in s:
+        w = 2 if ord(ch) > 0xFFFF else 1
+        if used + w > n:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out)
+
+
+SLOT_KEY_LEN = 48   # signatures.slot_key：要進唯一索引，不能改 MAX
+
+
+def slot_key_of(key: str) -> str:
+    """簽名格 key → 存進 signatures.slot_key 與 sign_slots 的值。廠商名太長時改成
+    前段＋雜湊：格子名稱（role）照樣完整，key 只是識別。填單、搬遷、簽核比對都用這一個，
+    兩邊各截各的就會出現「明明簽了卻顯示未簽、再簽又說被別人簽了」。"""
+    import hashlib
+    if utf16_len(key) <= SLOT_KEY_LEN:
+        return key
+    return cut_nvarchar(key, 39) + "#" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+
 # --------------------------------------------------------------------------
 # 連線字串
 # --------------------------------------------------------------------------

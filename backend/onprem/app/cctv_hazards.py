@@ -618,16 +618,21 @@ def confirm(db: Session, finding_id: int, payload: dict, user: dict) -> Finding:
     disp = [d for d in (payload.get("dispositions") or []) if d in DISPOSITIONS]
     if not disp:
         raise ValueError("請至少勾一種處置方式")
+    # 與 forms_flow._disposition_of、雲端 dispositionOf 同一條規則：只有勾「立即改善」
+    # （可另加扣款）才算改善完成；只勾扣款是還沒改善，一樣是改善中
     later = "scheduled" in disp or "proxy" in disp
+    onsite = "onsite" in disp and not later
     due = None
     if later:
         try:
             due = date.fromisoformat(payload.get("due_date") or "")
         except ValueError:
             raise ValueError("限期改善或代工要填改善期限")
-    fix_note = (payload.get("fix_note") or "").strip()
-    photo_after = (payload.get("photo_after") or "").strip() or None
-    if not later and not fix_note and not photo_after:
+    # 改善說明與照片只在立即改善時收：畫面上那一欄只有勾立即改善才出現，
+    # 先勾再取消時殘留的值不能讓「沒改善」的缺失帶著改善紀錄
+    fix_note = (payload.get("fix_note") or "").strip() if onsite else ""
+    photo_after = ((payload.get("photo_after") or "").strip() or None) if onsite else None
+    if onsite and not fix_note and not photo_after:
         raise ValueError("立即改善請填改善說明或附改善後照片，覆驗才有依據")
     sev = payload.get("severity") or SEVERITY_FINDING.get(f.severity, "major")
     if sev not in FINDING_SEVERITIES:
@@ -653,10 +658,10 @@ def confirm(db: Session, finding_id: int, payload: dict, user: dict) -> Finding:
         vendor_id=vendor_id,
         responsible_person=(payload.get("responsible_person") or "").strip()[:64] or None,
         dispositions=",".join(disp), severity=sev,
-        action_type="scheduled" if later else "onsite", due_date=due, penalty=penalty,
+        action_type="onsite" if onsite else "scheduled", due_date=due, penalty=penalty,
         photo_after=photo_after, created_by=user.get("id"),
     )
-    if not later:
+    if onsite:
         fd.mark_fixed_onsite(fix_note or "當場改善完成（見改善後照片）")
     db.add(fd)
     photo_file = None

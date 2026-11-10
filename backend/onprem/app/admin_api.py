@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from .auth import AD_AUTO_MARK, AD_PASSWORD_MARK, hash_password
 from .db import (CctvHazardCheck, Coordination, Finding, Inspection, Signature, Site, User,
                  Vendor)
-from .deps import get_db, need_login
+from .deps import get_db, need_forms_onprem, need_login
 
 
 def _admin_only(request: Request):
@@ -24,7 +24,8 @@ def _admin_only(request: Request):
     return user
 
 
-router = APIRouter(dependencies=[Depends(_admin_only)])
+# 切換前正本在雲端：內網改工地、廠商、刪單，下一輪同步不會補回（見 deps.need_forms_onprem）
+router = APIRouter(dependencies=[Depends(need_forms_onprem), Depends(_admin_only)])
 
 
 def _text(v, n: int):

@@ -535,8 +535,10 @@ document.getElementById('ccSend').onclick = ev => busy(ev.currentTarget, async (
   const disp = readDisposition('cc');
   if (!disp) { toast('請至少勾一種處置方式'); return; }
   if (disp.action_type === 'scheduled' && !disp.due_date) { toast('請填改善期限'); return; }
-  const fixNote = document.getElementById('ccFixNote').value.trim();
-  if (disp.action_type === 'onsite') {
+  // 只勾扣款不算改善完成（同填單與後端）：改善說明欄只在勾立即改善時出現，也只在那時送
+  const onsite = disp.dispositions.includes('onsite') && disp.action_type === 'onsite';
+  const fixNote = onsite ? document.getElementById('ccFixNote').value.trim() : '';
+  if (onsite) {
     if (PHOTO_UPLOADING) { toast('照片還在上傳，請稍候'); return; }
     if (!fixNote && !ccFixPhotos.length) { toast('立即改善請填改善說明或附改善後照片，覆驗才有依據'); return; }
   }
@@ -548,7 +550,7 @@ document.getElementById('ccSend').onclick = ev => busy(ev.currentTarget, async (
       vendor_id: vendorName ? await resolveVendorId(vendorName) : null,
       responsible_person: document.getElementById('ccPerson').value.trim() || null,
       description: document.getElementById('ccDesc').value.trim() || null,
-      fix_note: fixNote || null, photo_after: photoJoin(ccFixPhotos),
+      fix_note: fixNote || null, photo_after: onsite ? photoJoin(ccFixPhotos) : null,
     });
     document.getElementById('ccDlg').close();
     toast(`已開立缺失 ${r.no}`);

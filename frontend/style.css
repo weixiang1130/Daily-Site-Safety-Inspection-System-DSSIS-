@@ -62,7 +62,7 @@
   white-space: nowrap;
 }
 .topbar button.ghost { color: #fff; border-color: rgba(255, 255, 255, .35); }
-.topbar button.ghost:hover { background: rgba(255, 255, 255, .12); border-color: #fff; }
+.topbar button.ghost:hover { background: rgba(255, 255, 255, .12); border-color: #fff; color: #fff; }  /* 要寫 color：下面的 button.ghost:hover 同權重、後寫，會把字改成版頭底色 */
 .topbar button:focus-visible, .brand a.home:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 /* 頁面容器預設寬版（2026-11-05 起）：各頁曾逐頁加 .wide，新頁照慣例寫 .wrap 又退回

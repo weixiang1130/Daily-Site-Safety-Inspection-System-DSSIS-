@@ -44,10 +44,10 @@ from sqlalchemy.orm import Session
 
 from . import pdf as pdfmod
 from .db import (
-    UPLOAD_DIR, Coordination, CoordinationAttendee, Finding, FormItem, FormRevision, FormTemplate,
+    UPLOAD_DIR, cut_nvarchar, slot_key_of, Coordination, CoordinationAttendee, Finding, FormItem, FormRevision, FormTemplate,
     Inspection, InspectionResult, Signature, Site, User, Vendor,
 )
-from .deps import STAFF_ROLES, get_db, need_login
+from .deps import STAFF_ROLES, forms_onprem, get_db, need_forms_onprem, need_login
 
 router = APIRouter()
 
@@ -112,8 +112,8 @@ def _fit(obj):
     for col in obj.__table__.columns:
         n = getattr(col.type, "length", None)
         v = getattr(obj, col.key, None)
-        if n and isinstance(v, str) and len(v) > n:
-            setattr(obj, col.key, v[:n])
+        if n and isinstance(v, str):
+            setattr(obj, col.key, cut_nvarchar(v, n))   # NVARCHAR 以 UTF-16 計長度
     return obj
 
 
@@ -462,11 +462,8 @@ def shape_finding(f: Finding, site_name, vendor_name) -> dict:
 # 簽名格與簽名
 # ---------------------------------------------------------------------------
 def _slot_key(key: str) -> str:
-    """signatures.slot_key 是 NVARCHAR(48)（要進唯一索引，不能改 MAX）。廠商名太長時
-    改成前段＋雜湊：格子名稱（role）照樣完整，key 只是識別，前端原樣送回。"""
-    if len(key) <= 48:
-        return key
-    return key[:39] + "#" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+    """見 db.slot_key_of（搬遷工具也用同一個）。前端原樣送回 sign_slots 裡的 key。"""
+    return slot_key_of(key)
 
 
 def inspection_slots(inspector: Optional[str], vendor: Optional[str]) -> list:
@@ -670,8 +667,10 @@ def create_inspection(payload: dict = Body(...), db: Session = Depends(get_db),
     if not tpl:
         fail(400, "表單代碼錯誤")
     building = _building(b)
-    # signing＝進入多人簽核：內容鎖定、完成簽核才算送出並產生 PDF
-    signing = b.get("signing") is True
+    # signing＝進入多人簽核：內容鎖定、完成簽核才算送出並產生 PDF。
+    # 切換前（FORMS_ONPREM 沒開）內網沒有簽核入口：照舊直接送出並產 PDF，
+    # 否則單子會停在簽核中、待簽清單又被藏起來，沒人找得回來
+    signing = b.get("signing") is True and forms_onprem()
     inspector = str(b.get("inspector_name") or "").strip() or None
     vendor = str(_nn(b.get("vendor_name"), "")).strip()[:64] or None
     sigs = [] if signing else _parse_signatures(b.get("signatures"))
@@ -720,7 +719,7 @@ def create_coordination(payload: dict = Body(...), db: Session = Depends(get_db)
                         user=Depends(need_login)):
     b = payload
     building = _building(b)
-    signing = b.get("signing") is True
+    signing = b.get("signing") is True and forms_onprem()   # 同 create_inspection
     attendees = [a for a in (b.get("attendees") or []) if isinstance(a, dict)]
     sigs = [] if signing else _parse_signatures(b.get("signatures"))
     co = Coordination(
@@ -950,7 +949,7 @@ def _doc_key(kind: str, id_: int) -> str:
     return f"{kind}:{id_}"
 
 
-@router.get("/api/sign/pending")
+@router.get("/api/sign/pending", dependencies=[Depends(need_forms_onprem)])
 def pending_signs(db: Session = Depends(get_db), user=Depends(need_login)):
     ins = (db.query(Inspection, Site.name, FormTemplate.title)
            .join(Site, Site.id == Inspection.site_id)
@@ -978,14 +977,14 @@ def _check_kind(kind: str):
         fail(404, "Not Found")
 
 
-@router.api_route("/api/sign/{kind}/{doc_id}", methods=["GET", "POST"])
+@router.api_route("/api/sign/{kind}/{doc_id}", methods=["GET", "POST"], dependencies=[Depends(need_forms_onprem)])
 def sign_doc(kind: str, doc_id: int, payload: Optional[dict] = Body(None),
              db: Session = Depends(get_db), user=Depends(need_login), request: Request = None):
     _check_kind(kind)
     return _handle_sign(db, user, kind, doc_id, "", request.method, payload)
 
 
-@router.api_route("/api/sign/{kind}/{doc_id}/{action}", methods=["GET", "POST"])
+@router.api_route("/api/sign/{kind}/{doc_id}/{action}", methods=["GET", "POST"], dependencies=[Depends(need_forms_onprem)])
 def sign_action(kind: str, doc_id: int, action: str, payload: Optional[dict] = Body(None),
                 db: Session = Depends(get_db), user=Depends(need_login), request: Request = None):
     _check_kind(kind)
@@ -1268,7 +1267,7 @@ def _sync_findings(db: Session, kind: str, id_: int, lst, user: dict, base: dict
     db.flush()
 
 
-@router.api_route("/api/edit/{kind}/{doc_id}", methods=["GET", "POST"])
+@router.api_route("/api/edit/{kind}/{doc_id}", methods=["GET", "POST"], dependencies=[Depends(need_forms_onprem)])
 def edit_doc(kind: str, doc_id: int, payload: Optional[dict] = Body(None),
              db: Session = Depends(get_db), user=Depends(need_login), request: Request = None):
     _check_kind(kind)

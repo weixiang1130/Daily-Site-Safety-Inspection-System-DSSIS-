@@ -89,6 +89,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -102,6 +103,8 @@ ONPREM_DIR = Path(__file__).resolve().parents[1] / "onprem"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TZ = ZoneInfo("Asia/Taipei")
 FILE_PREFIX = "/api/file/"
+NOTE_URL_RE = re.compile(r"/api/file/[^\s、；，,()（）]+")   # 自由文字裡的檔案網址
+ORPHAN = object()   # doc_key 對不到地端單據
 MANIFEST_NAME = ".migrate_manifest.json"
 STORE_NAME = "site:safety-files"
 
@@ -351,6 +354,13 @@ class PathMap:
         self._ref(key, where)
         return "/uploads/" + disk_rel(key)
 
+    def note_urls(self, value: Optional[str], where: str) -> Optional[str]:
+        """自由文字裡的檔案網址（覆驗退回時雲端把前次改善照片的網址串進 review_note，
+        photo_after 清空）：一併搬檔並改寫成地端網址，否則這些照片會被當成孤兒不搬。"""
+        if not value or FILE_PREFIX not in value:
+            return value
+        return NOTE_URL_RE.sub(lambda m: self.url(m.group(0), where), str(value))
+
     def lines(self, value: Optional[str], where: str) -> Optional[str]:
         if value is None:
             return None
@@ -407,6 +417,27 @@ def jtext(v):
     if v is None or isinstance(v, str):
         return v
     return json.dumps(v, ensure_ascii=False, default=str)
+
+
+def slot_key_of(key: str) -> str:
+    """與 forms_flow 同一條簽名格 key 規則（app.db.slot_key_of；app.db 在 main() 才載入）。"""
+    from app.db import slot_key_of as rule
+    return rule(key)
+
+
+def slots_local(v):
+    """sign_slots 裡每格的 key 照地端規則改寫，與 signatures.slot_key 對得上。
+    雲端 key 是「供應商：」加廠商全名、不限長；地端欄位只有 48，長的會改成前段＋雜湊。"""
+    if v is None:
+        return v
+    try:
+        data = json.loads(v) if isinstance(v, str) else v
+    except ValueError:
+        return v
+    if not isinstance(data, list):
+        return v
+    return [{**x, "key": slot_key_of(str(x["key"]))} if isinstance(x, dict) and x.get("key") else x
+            for x in data]
 
 
 def sha256(data: bytes) -> str:
@@ -494,9 +525,12 @@ class Writer:
         out = {}
         for k, v in values.items():
             n = getattr(tbl.c[k].type, "length", None)
-            if n and isinstance(v, str) and len(v) > n:
-                v = v[:n]
-                self.cut[f"{t}.{k}"] = self.cut.get(f"{t}.{k}", 0) + 1
+            if n and isinstance(v, str):
+                from app.db import cut_nvarchar          # 已在 main() 載入，這裡只是取用
+                cut = cut_nvarchar(v, n)                 # NVARCHAR 以 UTF-16 計：emoji 算 2
+                if cut != v:
+                    v = cut
+                    self.cut[f"{t}.{k}"] = self.cut.get(f"{t}.{k}", 0) + 1
             out[k] = v
         return out
 
@@ -638,7 +672,7 @@ def migrate_rows(w: Writer, data: dict) -> None:
             "inspector_id": user(r.get("inspector_id")) or ph, "inspector_name": r.get("inspector_name"),
             "status": r.get("status"), "submitted_at": r.get("submitted_at"), "approved_at": r.get("approved_at"),
             "pdf_path": pm.file_path(r.get("pdf_key"), where), "created_at": r.get("created_at"),
-            "fail_count": fails.get(r["id"], 0), "sign_slots": jtext(r.get("sign_slots")),
+            "fail_count": fails.get(r["id"], 0), "sign_slots": jtext(slots_local(r.get("sign_slots"))),
             "revision": r.get("revision") or 0, "updated_at": r.get("updated_at")})
         w.keep_extra("inspections", r, r["id"])
 
@@ -654,7 +688,7 @@ def migrate_rows(w: Writer, data: dict) -> None:
             "status": r.get("status"), "submitted_at": r.get("submitted_at"),
             "pdf_path": pm.file_path(r.get("pdf_key"), where), "created_by": user(r.get("created_by")),
             "created_at": r.get("created_at"), "attendee_count": att.get(r["id"], 0),
-            "sign_slots": jtext(r.get("sign_slots")), "revision": r.get("revision") or 0,
+            "sign_slots": jtext(slots_local(r.get("sign_slots"))), "revision": r.get("revision") or 0,
             "updated_at": r.get("updated_at")})
         w.keep_extra("coordinations", r, r["id"])
 
@@ -687,7 +721,7 @@ def migrate_rows(w: Writer, data: dict) -> None:
             "hazard_label": r.get("hazard_label"), "description": r.get("description") or "",
             "vendor_id": w.maps["vendors"].get(r.get("vendor_id")),
             "responsible_person": r.get("responsible_person"), "dispositions": r.get("dispositions"),
-            "review_note": r.get("review_note"), "severity": r.get("severity"),
+            "review_note": pm.note_urls(r.get("review_note"), where), "severity": r.get("severity"),
             "action_type": r.get("action_type"), "due_date": r.get("due_date"), "fixed_at": r.get("fixed_at"),
             "fix_note": r.get("fix_note"), "verifier_id": user(r.get("verifier_id")),
             "verified_at": r.get("verified_at"), "status": r.get("status"), "penalty": r.get("penalty"),
@@ -699,14 +733,22 @@ def migrate_rows(w: Writer, data: dict) -> None:
 
     # ---- 簽名：每張單整組替換；doc_key 換成地端 id ----
     def doc_key_local(dk: Optional[str]) -> Optional[str]:
+        """雲端 doc_key → 地端。對不到地端單據（雲端已刪的單）回 ORPHAN：
+        原樣保留雲端 id 會掛到地端同號的另一張單，或撞 (doc_key, rev) 唯一鍵讓整批回滾。"""
         if not dk or ":" not in dk:
             return dk
         kind, cid = dk.split(":", 1)
         mm = w.maps.get(kind + "s", {})
         try:
-            return f"{kind}:{mm[int(cid)]}" if int(cid) in mm else dk
+            return f"{kind}:{mm[int(cid)]}" if int(cid) in mm else ORPHAN
         except ValueError:
-            return dk
+            return ORPHAN
+
+    def archive_orphan(t: str, r: dict):
+        w.archive.append({"table": t, "cloud_key": r["id"], "orphan": True,
+                          "columns": {k: (v if isinstance(v, (str, int, float, bool, list, dict)) else str(v))
+                                      for k, v in r.items() if v not in (None, "")}})
+        w.bump(t, "skip")
 
     st = w.T["signatures"]
     from sqlalchemy import delete, or_
@@ -717,9 +759,14 @@ def migrate_rows(w: Writer, data: dict) -> None:
     for r in data["signatures"]:
         where = f"signatures#{r['id']}"
         dk = doc_key_local(r.get("doc_key"))
-        slot = (r.get("slot_key") or None)
+        if dk is ORPHAN:
+            w.notes.append(f"{where}：所屬單據在雲端已刪除，簽名不搬（另存 JSONL）")
+            archive_orphan("signatures", r)
+            continue
+        # 與 forms_flow 同一條規則（db.slot_key_of）：sign_slots 的 key 也照這條改寫
+        slot = slot_key_of(r["slot_key"]) if r.get("slot_key") else None
         if dk and slot:
-            k = (dk[:48], slot[:48])
+            k = (dk, slot)
             if k in seen:
                 w.notes.append(f"signatures#{r['id']}：簽名格名稱截到 48 字後與同單另一格相同，略過")
                 w.bump("signatures", "skip")
@@ -739,6 +786,10 @@ def migrate_rows(w: Writer, data: dict) -> None:
     for r in data["form_revisions"]:
         where = f"form_revisions#{r['id']}"
         dk = doc_key_local(r["doc_key"])
+        if dk is ORPHAN:
+            w.notes.append(f"{where}：所屬單據在雲端已刪除，修改紀錄不搬（另存 JSONL）")
+            archive_orphan("form_revisions", r)
+            continue
         snap = r.get("snapshot")
         if isinstance(snap, str):
             try:
@@ -776,7 +827,8 @@ def migrate_rows(w: Writer, data: dict) -> None:
             "building": r.get("building") or "", "vendor": r.get("vendor") or "",
             "headcount": r.get("headcount"), "trade_summary": r.get("trade_summary"),
             "supervisor": r.get("supervisor"), "tasks": r.get("tasks"), "reported_at": r.get("reported_at"),
-            "message_id": r.get("message_id"), "updated_at": r.get("updated_at"), "synced_at": datetime.now()})
+            "message_id": r.get("message_id"), "reporter": r.get("reporter"), "raw": r.get("raw"),
+            "updated_at": r.get("updated_at"), "synced_at": datetime.now()})
         w.keep_extra("worklog_reports", r, r["id"])
     w.delete_children("worklog_trades", "report_id", list(m.values()))
     merged = {}
@@ -788,7 +840,7 @@ def migrate_rows(w: Writer, data: dict) -> None:
     w.insert_many("worklog_trades", [{"report_id": a, "trade": b, "headcount": n} for (a, b), n in merged.items()])
 
     for t, pk, cols in (("worklog_trade_aliases", "trade", ("trade_group",)),
-                        ("worklog_rejects", "message_id", ("site_code", "reported_at"))):
+                        ("worklog_rejects", "message_id", ("site_code", "reported_at", "reporter", "raw"))):
         tbl = w.T[t]
         n = tbl.c[pk].type.length
         have = {r[0] for r in w.c.execute(select(tbl.c[pk]))}
@@ -906,9 +958,26 @@ def verify(engine, T, data: dict, pm: PathMap, keys: list) -> int:
                 n += r[0] in pids
             return n
 
+        # 所屬單據在雲端已刪除的簽名與修改紀錄：搬遷時另存 JSONL、不進地端，不算缺漏
+        cloud_ids = {k: {r["id"] for r in data[k + "s"]} for k in ("inspection", "coordination")}
+
+        def orphan(r) -> bool:
+            dk = r.get("doc_key") or ""
+            if ":" not in dk:
+                return False
+            kind, cid = dk.split(":", 1)
+            try:
+                return int(cid) not in cloud_ids.get(kind, set())
+            except ValueError:
+                return True
+
         extra_local = {}
+        orphans = {}
         for t in TABLES:
             cloud = len(data[t])
+            if t in ("signatures", "form_revisions"):
+                orphans[t] = sum(orphan(r) for r in data[t])
+                cloud -= orphans[t]
             if t in ("inspections", "coordinations", "findings", "worklog_reports"):
                 matched, extra_local[t] = by_cloud(t)
             elif t in ("sites", "vendors"):
@@ -933,6 +1002,8 @@ def verify(engine, T, data: dict, pm: PathMap, keys: list) -> int:
                 got = {(r[0], r[1]) for r in c.execute(select(T[t].c.doc_key, T[t].c.rev))}
                 matched = 0
                 for r in data[t]:
+                    if orphan(r):
+                        continue
                     kind, cid = r["doc_key"].split(":", 1)
                     lid = c.execute(select(T[kind + "s"].c.id).where(T[kind + "s"].c.cloud_id == int(cid))).scalar()
                     matched += (f"{kind}:{lid}", r["rev"]) in got
@@ -951,6 +1022,9 @@ def verify(engine, T, data: dict, pm: PathMap, keys: list) -> int:
             print(f"{t:<24}{cloud:>8}{matched:>12}{total:>12}  {'OK' if ok else '不符'}")
         for t, why in SKIPPED_TABLES.items():
             print(f"{t:<24}{len(data.get(t, [])):>8}{'-':>12}{'-':>12}  未搬：{why}")
+        for t, n in orphans.items():
+            if n:
+                print(f"  ※ {t}：{n} 筆所屬單據在雲端已刪除，未搬（另存 JSONL，不算缺漏）")
         for t, n in extra_local.items():
             if n:
                 print(f"  ※ {t}：地端有 {n} 筆 cloud_id 在雲端已不存在（雲端刪除的，未動）")
@@ -1035,6 +1109,7 @@ def main(argv=None) -> int:
     for r in data["findings"]:
         pm.lines(r.get("photo_before"), f"findings#{r['id']}")
         pm.lines(r.get("photo_after"), f"findings#{r['id']}")
+        pm.note_urls(r.get("review_note"), f"findings#{r['id']}")
     for r in data["signatures"]:
         pm.file_path(r.get("image_key"), f"signatures#{r['id']}")
     for r in data["form_revisions"]:

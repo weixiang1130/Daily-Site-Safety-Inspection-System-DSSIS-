@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .db import FormOption, Site, WorklogReport
-from .deps import get_db, need_login
+from .deps import get_db, need_forms_onprem, need_login
 from .form_options import (
     UNNAMED_VENDOR, _jstr, _now, _s, clean_person, clean_task_text, js_parse_int, js_slice,
     js_trim, option_lists, option_value_error, report_vendor, site_code_of, split_trades,
@@ -55,7 +55,7 @@ def get_form_options(request: Request, site_id: str = "", db: Session = Depends(
 
 
 # 下列三支都回完整清單，前端直接覆蓋本地，不自己推算。
-@router.post("/api/form-options")
+@router.post("/api/form-options", dependencies=[Depends(need_forms_onprem)])
 def add_form_option(request: Request, b: dict = Body(...), db: Session = Depends(get_db)):
     """「＋ 新增」：逐筆合併，兩人同時新增不會互蓋；曾被刪除的由這裡恢復。"""
     need_login(request)
@@ -93,7 +93,7 @@ def add_form_option(request: Request, b: dict = Body(...), db: Session = Depends
     return {"ok": True, "value": stored, "options": option_lists(db, code)}
 
 
-@router.post("/api/form-options/rename")
+@router.post("/api/form-options/rename", dependencies=[Depends(need_forms_onprem)])
 def rename_form_option(request: Request, b: dict = Body(...), db: Session = Depends(get_db)):
     """改正錯字：舊值停用並記下新值、先前改到舊值的跟著指向新值、次數併到新值
     （新值已存在就是合併）。已送出的單據不動：送出即已簽核存查。"""
@@ -153,7 +153,7 @@ def rename_form_option(request: Request, b: dict = Body(...), db: Session = Depe
     return {"ok": True, "options": option_lists(db, code)}
 
 
-@router.post("/api/form-options/hide")
+@router.post("/api/form-options/hide", dependencies=[Depends(need_forms_onprem)])
 def hide_form_option(request: Request, b: dict = Body(...), db: Session = Depends(get_db)):
     """刪除：只標記不真的刪，重算時才不會長回來；不動任何單據。冪等：已經不在清單裡也算成功。"""
     need_login(request)

@@ -51,6 +51,7 @@ from app.db import UPLOAD_DIR, CctvSnapshot, SessionLocal, init_db
 from collectors.config import env, load_env, log
 
 SNAP_SUBDIR = "cctv"
+RUN_EVERY_MIN = 10              # 排程 SafetyOps-CctvSnapshot 的間隔（setup_onprem_host.ps1）
 MIN_KEEP_DAYS = 1095            # 三年
 
 
@@ -94,9 +95,12 @@ def plan(day: date) -> List[datetime]:
     def minutes(t: dtime) -> int:
         return t.hour * 60 + t.minute
 
-    # 可拍的分鐘（扣掉午休）攤平成一條線，再等分成 n 段
-    spans = [(minutes(start), min(minutes(end), minutes(b1))),
-             (max(minutes(start), minutes(b2)), minutes(end))]
+    # 可拍的分鐘（扣掉午休）攤平成一條線，再等分成 n 段。每段結尾留一個排程間隔：
+    # 排程每 10 分鐘才醒一次，時點落在午休或下班前最後幾分鐘，醒來時已經是午休／下班，
+    # 拍到的是沒人的空場（見 due_slot 的 in_window）
+    tail = RUN_EVERY_MIN
+    spans = [(minutes(start), min(minutes(end), minutes(b1)) - tail),
+             (max(minutes(start), minutes(b2)), minutes(end) - tail)]
     spans = [(a, b) for a, b in spans if b > a]
     timeline = [m for a, b in spans for m in range(a, b)]
     if not timeline or n <= 0:
@@ -113,8 +117,23 @@ def plan(day: date) -> List[datetime]:
     return out
 
 
+def in_window(now: datetime) -> bool:
+    """現在是不是可拍的時段（上班時段內、不在午休）。"""
+    start, end = _range(env("CCTV_SNAP_HOURS") or "07:30-17:00")
+    b1, b2 = _range(env("CCTV_SNAP_BREAK") or "12:00-13:00")
+    t = now.time()
+    return start <= t < end and not (b1 <= t < b2)
+
+
 def due_slot(now: datetime) -> Optional[int]:
-    """現在應該拍的時點編號（到期、在寬限內、還沒拍過）。沒有則回 None。"""
+    """現在應該拍的時點編號（到期、在寬限內、還沒拍過）。沒有則回 None。
+
+    補拍只在上班時段內：筆電睡過頭、醒來已是午休或下班後，就放棄這個時點。午休拍到的
+    空場「看得清楚、沒有危害」，會變成該畫面最新一張判讀，把上午還沒查核的危害從
+    看板、缺失清單、首頁擠掉（cctv_hazards.alerts 每個畫面只看最新一張可判讀的）。
+    """
+    if not in_window(now):
+        return None
     grace = timedelta(minutes=int(env("CCTV_SNAP_GRACE_MIN") or 40))
     slots = plan(now.date())
     with SessionLocal() as s:

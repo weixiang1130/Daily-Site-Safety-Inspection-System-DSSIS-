@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """PDF 產出（存查用）。
 
-使用 reportlab 內建的 Adobe 繁體中文 CID 字型 MSung-Light，
-不需要額外字型檔，Windows / Linux 皆可直接執行。
+表單、改善紀錄嵌入 Noto Sans TC（子集，缺字逐字改用備用字型，見 _esc_chars）；
+監視器查核單與找不到字型檔時用 reportlab 內建的 CID 字型 MSung-Light（不嵌入）。
 """
 import os
 from datetime import date, datetime
@@ -69,19 +69,57 @@ _FFONT_CHARS = (set(pdfmetrics.getFont(FFONT).face.charToGlyph)
 _missing_chars: set = set()
 
 
-def _printable(s: str) -> str:
-    """字型沒收錄的字換成 □ 並記下：安全紀錄少一個字卻沒人發現是最糟的情況。"""
-    if _FFONT_CHARS is None:
-        return s
+# 備用字型：Noto Sans TC 那支是替雲端精簡過的子集（約 5,600 字，只有 Big5 常用字），
+# 「瑋、婕、翊、斌、鈺」這類次常用的人名用字都不在裡面。缺的字逐字改用備用字型，
+# 不能畫成 □：簽核 PDF 是存查文件，姓名少一個字就是錯的。
+# 優先順序：PDF_FALLBACK_FONT 指定的 TTF／TTC → Windows 內建微軟正黑體（可嵌入）→ MSung-Light
+# （不嵌入的 CID 字型，涵蓋整個 Big5，但要看的那台電腦有對應字型才畫得出來）。
+_WIN_FONTS = os.path.join(os.environ.get("WINDIR") or r"C:\Windows", "Fonts")
+_ALT_FONT_CANDIDATES = (
+    os.environ.get("PDF_FALLBACK_FONT", "").strip(),
+    os.path.join(_WIN_FONTS, "msjh.ttc"),
+    os.path.join(_WIN_FONTS, "msjh.ttf"),
+)
+_alt = None   # (字型名, 收錄的碼位；None＝MSung-Light 不查)，第一次遇到缺字才載入
+
+
+def _alt_font():
+    global _alt
+    if _alt is None:
+        from reportlab.pdfbase.ttfonts import TTFont
+        _alt = (FONT, None)
+        for path in _ALT_FONT_CANDIDATES:
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                kw = {"subfontIndex": 0} if path.lower().endswith(".ttc") else {}
+                pdfmetrics.registerFont(TTFont("PdfFallback", path, **kw))
+                _alt = ("PdfFallback", set(pdfmetrics.getFont("PdfFallback").face.charToGlyph))
+                break
+            except Exception as e:          # noqa: BLE001
+                print(f"[pdf] 備用字型 {path} 載入失敗：{e}")
+    return _alt
+
+
+def _esc_chars(s: str) -> str:
+    """逐字跳脫成 Paragraph 標記：主字型有的字照原樣，沒有的包上備用字型，
+    兩邊都沒有才畫成 □ 並記下（安全紀錄少一個字卻沒人發現是最糟的情況）。"""
+    from html import escape
     out = []
     for ch in s:
-        if ch == "\n" or ord(ch) in _FFONT_CHARS:
-            out.append(ch)
+        if ch == "\n":
+            out.append("<br/>")
+        elif ord(ch) in _FFONT_CHARS:
+            out.append(escape(ch, quote=False))
         elif ch.isspace():
             out.append(" ")
         else:
-            out.append("□")
-            _missing_chars.add(ch)
+            name, chars = _alt_font()
+            if chars is None or ord(ch) in chars:
+                out.append(f'<font name="{name}">{escape(ch, quote=False)}</font>')
+            else:
+                out.append("□")
+                _missing_chars.add(ch)
     return "".join(out)
 
 
@@ -110,7 +148,10 @@ MAX_PNG_PIXELS = 4000 * 4000
 def _esc(s) -> str:
     """使用者輸入進 Paragraph 前要跳脫：含 < 或 & 的內容會讓整份 PDF 產不出來。"""
     from html import escape
-    return escape(_printable(str(s if s is not None else "")), quote=False).replace("\n", "<br/>")
+    s = str(s if s is not None else "")
+    if _FFONT_CHARS is None:                # 主字型就是 MSung-Light：不必逐字檢查
+        return escape(s, quote=False).replace("\n", "<br/>")
+    return _esc_chars(s)
 
 
 def _p(s, style=f_cell) -> Paragraph:
@@ -163,7 +204,19 @@ def _fit_image(data: bytes, max_w: float, max_h: float, upscale: bool = True):
         # 要到 doc.build 畫圖時才炸，那時整份 PDF 都產不出來（搬遷來的舊檔就遇過）
         from PIL import Image as _PIL
         with _PIL.open(BytesIO(data)) as probe:
-            probe.load()
+            if probe.width * probe.height > MAX_PNG_PIXELS:
+                # 檔案小、像素極大的 JPEG（12000×12000 只有 2 MB）完整解碼要 400 多 MB，
+                # 每產一次 PDF 就吃一次。PNG 在 image_kind 已擋；JPEG 用 DCT 縮小解碼，
+                # 再存成適合印的大小（A4 半頁用不到 2400 px）
+                if probe.format != "JPEG":
+                    return None
+                probe.draft("RGB", (2400, 2400))
+                probe.thumbnail((2400, 2400))
+                buf = BytesIO()
+                probe.convert("RGB").save(buf, "JPEG", quality=85)
+                data = buf.getvalue()
+            else:
+                probe.load()
         iw, ih = ImageReader(BytesIO(data)).getSize()
         k = min(max_w / iw, max_h / ih)
         if not upscale:
