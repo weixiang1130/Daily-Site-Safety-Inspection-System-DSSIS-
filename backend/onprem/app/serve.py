@@ -17,6 +17,9 @@ from .envfile import load_env
 
 def main():
     load_env()
+    # 上線組態守衛：印設定摘要；非開發環境的危險組態拒絕啟動（見 app/config_guard.py）
+    from .config_guard import enforce
+    enforce(lambda m: print(m, flush=True))
     port = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("HOST", "0.0.0.0")
     cert = os.environ.get("TLS_CERT_FILE", "").strip()

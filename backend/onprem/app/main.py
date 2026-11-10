@@ -48,6 +48,7 @@ from .db import (
 from .pdf import build_cctv_check_pdf
 from .site_board import CCTV_MODES, board_payload, validate_config
 from .deps import forms_onprem  # noqa: E402
+from .paths import data_path  # noqa: E402
 
 NOT_SUBMITTED = ("draft", "signing", "void")
 
@@ -1426,7 +1427,8 @@ app.mount("/static", RevalidatingStatic(
 # 公司標誌。真實 LOGO 不進公開版控：放 backend/data/brand-*.local.png
 # （.gitignore 的 backend/data/*.local.* 排除），執行時由這裡提供。
 # 沒有檔案就回 404，看板改顯示文字公司名。
-BRAND_DIR = os.path.join(os.path.dirname(BASE_DIR), "data")
+# 正式主機放 <DATA_DIR>/brand（部署包不含真實標誌）
+BRAND_DIR = data_path("brand", os.path.join(os.path.dirname(BASE_DIR), "data"))
 BRAND_FILES = {"mark": "brand-mark.local.png", "wordmark": "brand-wordmark.local.png"}
 
 
@@ -1448,11 +1450,20 @@ def branding():
                                     for f in BRAND_FILES.values())}
 
 
+@app.get("/health")
 @app.get("/api/health")
 def health(db: Session = Depends(get_db)):
-    """健康檢查：確認資料庫連得上、模板已匯入。"""
+    """健康檢查：確認資料庫連得上、模板已匯入。不用登入（資訊處監控探測用；/health 與 /api/health 同一支）。
+    version＝部署包的版本（VERSION.txt，開發機沒有）；config_warnings＝上線組態警告數，詳細看服務日誌。"""
+    from .config_guard import app_env, check
+    vf = os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), "VERSION.txt")
+    version = open(vf, encoding="utf-8").readline().strip() if os.path.isfile(vf) else None
+    danger, warn = check()
     return {
         "ok": True,
+        "version": version,
+        "app_env": app_env(),
+        "config_warnings": len(danger) + len(warn),
         "database": db_info(),
         "form_templates": db.query(FormTemplate).count(),
         "form_items": db.query(FormItem).count(),

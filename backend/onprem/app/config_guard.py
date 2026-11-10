@@ -1,0 +1,98 @@
+# -*- coding: utf-8 -*-
+"""上線組態守衛：設定錯就大聲講，不要靜默失敗。
+
+地端最常見的問題是服務照常啟動、功能卻不對、也沒有任何錯誤訊息（資訊處交接須知 §2.2）。
+serve.py 啟動前呼叫 check()：
+
+- APP_ENV 不是 development（正式、測試主機）時：
+  - **危險組態拒絕啟動**：SECRET_KEY 沒設或仍是範本字、資料庫退回 SQLite、資料根目錄沒設
+  - **可疑組態印警告、照常啟動**：仍連 LocalDB、只聽本機、沒有 HTTPS、AUTH_MODE 不是 ad、
+    看板免登入、沒設備份、內網填報開關沒寫
+- 逃生開關 ALLOW_INSECURE_CONFIG=true：危險組態也照常啟動，但每次啟動都點名警告
+  （試裝時打開很容易一路帶進正式環境）。
+- 判定用「不是 development」而不是「是 production」：取名 Prod、Staging、UAT 都會被檢查。
+- APP_ENV 沒設＝development（開發筆電、測試站）：行為與以前完全相同，只印設定摘要。
+
+只讀 os.environ（設定檔已由 envfile.load_env 載入），不印任何密碼。
+"""
+from __future__ import annotations
+
+import os
+
+PLACEHOLDERS = ("請填入", "change-me", "changeme", "xxx")
+
+
+def _get(k: str) -> str:
+    return (os.environ.get(k) or "").strip()
+
+
+def app_env() -> str:
+    return (_get("APP_ENV") or "development").lower()
+
+
+def summary() -> list[str]:
+    """啟動時印出的關鍵設定（不含密碼），讓資訊處可以逐項核對。"""
+    from .db import MSSQL_DATABASE, MSSQL_SERVER, UPLOAD_DIR, IS_MSSQL, IS_SQLITE
+    db = "SQLite" if IS_SQLITE else (f"{MSSQL_SERVER} / {MSSQL_DATABASE}" if IS_MSSQL and not _get("DATABASE_URL")
+                                     else "DATABASE_URL")
+    return [
+        f"環境 APP_ENV={app_env()}",
+        f"資料庫 {db}",
+        f"資料根目錄 DATA_DIR={_get('DATA_DIR') or '（未設，資料在程式資料夾內）'}",
+        f"上傳資料夾 {UPLOAD_DIR}",
+        f"備份 {_get('BACKUP_DIR') or (_get('DATA_DIR') and '<DATA_DIR>/backup') or '（未設，不備份）'}",
+        f"登入 AUTH_MODE={_get('AUTH_MODE') or 'local'}；內網填報 FORMS_ONPREM={_get('FORMS_ONPREM') or '（未設＝關）'}",
+        f"監聽 {_get('HOST') or '0.0.0.0'}:{_get('PORT') or '8000'}；HTTPS {'有' if _get('TLS_CERT_FILE') else '無'}",
+    ]
+
+
+def check() -> tuple[list[str], list[str]]:
+    """回 (危險, 可疑)。development 一律回空。"""
+    if app_env() == "development":
+        return [], []
+    danger, warn = [], []
+    sk = _get("SECRET_KEY")
+    if not sk or any(p in sk for p in PLACEHOLDERS) or len(sk) < 32:
+        danger.append("SECRET_KEY 沒設、太短或仍是範本字：每次重啟所有人都會被登出，且簽章可被猜。"
+                      "請設 64 字的隨機字串（python -c \"import secrets;print(secrets.token_hex(32))\"）")
+    if _get("DB_BACKEND").lower() == "sqlite" or _get("DATABASE_URL").startswith("sqlite"):
+        danger.append("資料庫是 SQLite：正式主機要用 SQL Server（MSSQL_SERVER）")
+    if not (_get("DATA_DIR") or _get("UPLOAD_DIR")):
+        danger.append("DATA_DIR 沒設：照片、簽名、PDF 會寫進程式資料夾，換版或覆蓋時可能一起被刪。"
+                      "請設 DATA_DIR（例 D:\\SafetyOps\\data）")
+
+    server = _get("MSSQL_SERVER").lower()
+    if not _get("DATABASE_URL") and (not server or "localdb" in server):
+        warn.append("資料庫仍是 LocalDB：要有人登入才會啟動，主機登出後服務與排程會靜靜全部失敗。"
+                    "正式主機請設 MSSQL_SERVER=.\\SQLEXPRESS 或公司 SQL Server")
+    if _get("HOST") in ("127.0.0.1", "localhost"):
+        warn.append("只監聽本機（HOST=127.0.0.1）：其他電腦一律連不上。前面有 IIS 反向代理才該這樣設")
+    if not _get("TLS_CERT_FILE"):
+        warn.append("沒有 HTTPS（TLS_CERT_FILE／TLS_KEY_FILE）：公司帳密登入時密碼在網路上明文傳送")
+    if (_get("AUTH_MODE") or "local").lower() != "ad":
+        warn.append("AUTH_MODE 不是 ad：用本機帳號登入，不是公司帳號")
+    if _get("PUBLIC_DASHBOARD").lower() == "true":
+        warn.append("PUBLIC_DASHBOARD=true：任何連得到這台的人不用登入就看得到看板與缺失")
+    if not (_get("BACKUP_DIR") or _get("DATA_DIR")):
+        warn.append("沒設備份位置（BACKUP_DIR 或 DATA_DIR）：資料庫沒有每日備份")
+    if not _get("FORMS_ONPREM"):
+        warn.append("FORMS_ONPREM 沒寫：內網填報維持關閉（切換日由 cutover.ps1 設定）")
+    return danger, warn
+
+
+def enforce(log=print) -> None:
+    """serve.py 啟動前呼叫：印摘要；危險組態拒絕啟動（除非開逃生開關）。"""
+    for line in summary():
+        log(f"[設定] {line}")
+    danger, warn = check()
+    for w in warn:
+        log(f"[上線組態警告] {w}")
+    if not danger:
+        return
+    for d in danger:
+        log(f"[上線組態錯誤] {d}")
+    if _get("ALLOW_INSECURE_CONFIG").lower() == "true":
+        log("[上線組態警告] ALLOW_INSECURE_CONFIG=true：上列錯誤仍照常啟動。試裝結束請立刻拿掉這一行")
+        return
+    raise SystemExit("[serve] 上線組態有錯誤，拒絕啟動（修正 .env.onprem 後重啟；"
+                     "暫時要照常啟動才設 ALLOW_INSECURE_CONFIG=true）")

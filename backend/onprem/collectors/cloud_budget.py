@@ -37,11 +37,12 @@ from datetime import date
 from pathlib import Path
 
 from app.db import BASE_DIR
+from app.paths import data_path
 
 from .config import env, log
 
 # 與 sync_state.json 放一起：都是這台機器自己的執行時狀態，不是業務資料
-BUDGET_FILE = Path(BASE_DIR) / "cloud_budget.json"
+BUDGET_FILE = Path(data_path("state/cloud_budget.json", Path(BASE_DIR) / "cloud_budget.json"))
 DEFAULT_BUDGET = 300
 
 
@@ -83,6 +84,7 @@ def spend(what: str, n: int = 1) -> bool:
 
 def _save(used: int) -> None:
     try:
+        BUDGET_FILE.parent.mkdir(parents=True, exist_ok=True)
         BUDGET_FILE.write_text(
             json.dumps({"day": date.today().isoformat(), "used": used}),
             encoding="utf-8")

@@ -15,12 +15,12 @@
 
 不壓縮：Express 與 LocalDB 不一定支援 WITH COMPRESSION。
 
-備份放哪裡（BACKUP_DIR）
------------------------
-目的是「這台機器壞了還救得回來」，所以要放在會離開這台機器的地方：
-- 沒設時：OneDrive 同步資料夾下的 SafetyOps-backup（會同步到公司雲端）
-- 正式主機：設成資訊單位有備份的磁碟或網路路徑。注意 SQL Server Express 是以
-  服務帳號寫檔，那個資料夾要給服務帳號寫入權限（LocalDB 則是以登入者寫入）
+備份放哪裡（BACKUP_DIR，必填）
+------------------------------
+**沒設 BACKUP_DIR（或 DATA_DIR）就不備份**（2026-11-10 決定：開發筆電容量不夠，先不備份，留給正式主機）。
+正式主機設成資訊單位有備份的磁碟或網路路徑——目的是「這台機器壞了還救得回來」。
+SQL Server Express 以服務帳號寫檔，那個資料夾要給服務帳號寫入權限（LocalDB 則是以登入者寫入）。
+一份約等於資料庫大小（2026-11 約 160 MB），保留 BACKUP_KEEP 份要預留對應空間。
 **不要放進 repo 資料夾**：.bak 內含真實姓名，repo 是公開的。
 
 用法
@@ -29,8 +29,8 @@
     python backend/tools/backup_db.py --restore-test  # 另外實際還原到暫存資料庫、比對表數後刪除
     python backend/tools/backup_db.py --list          # 列出目前的備份
 
-排程：backend/scripts/run_backup.cmd（setup_onprem_host.ps1 註冊 SafetyOps-Backup，每天 12:30；
-筆電那時沒開機，開機後會補跑一次）。
+排程：backend/scripts/run_backup.cmd。setup_onprem_host.ps1 只在 .env.onprem 有設 BACKUP_DIR 時
+註冊 SafetyOps-Backup（每天 12:30；錯過時開機後補跑一次）。
 """
 from __future__ import annotations
 
@@ -61,10 +61,11 @@ PREFIX = ""   # 檔名＝<資料庫名>_<日期>_<時間>.bak；資料夾專用�
 
 def backup_dir() -> Path:
     d = os.environ.get("BACKUP_DIR", "").strip()
+    if not d and os.environ.get("DATA_DIR", "").strip():
+        # 正式主機沒另指時放資料根目錄的 backup\（資訊處對整個資料根目錄做異地備份）
+        d = os.path.join(os.environ["DATA_DIR"].strip(), "backup")
     if not d:
-        od = os.environ.get("OneDriveCommercial") or os.environ.get("OneDrive")
-        base = od or os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
-        d = os.path.join(base, "SafetyOps-backup")
+        raise SystemExit("未設定 BACKUP_DIR，不備份（正式主機在 .env.onprem 設定備份資料夾）")
     p = Path(d).resolve()
     try:
         p.relative_to(ROOT)

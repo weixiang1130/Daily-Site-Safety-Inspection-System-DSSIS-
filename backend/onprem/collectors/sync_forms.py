@@ -49,6 +49,8 @@ from app.db import (BASE_DIR, Coordination, Finding, Inspection, SessionLocal,
                     Site, User, Vendor, WorklogReject, WorklogReport,
                     WorklogTrade, WorklogTradeAlias, init_db)
 
+from app.paths import data_path
+
 from .cloud_budget import spend
 from .config import env, load_env, log
 
@@ -61,7 +63,7 @@ DEFAULT_INTERVAL = 43200
 
 # 同步進度存成檔案而不是資料庫欄位：這是這支程式自己的狀態，
 # 跟業務資料無關，混進資料表只會讓人以為它有什麼業務意義。
-STATE_FILE = Path(BASE_DIR) / "sync_state.json"
+STATE_FILE = Path(data_path("state/sync_state.json", Path(BASE_DIR) / "sync_state.json"))
 
 
 def _state() -> dict:
@@ -101,6 +103,7 @@ def _write_state(**changes) -> None:
     # 另一個同時執行的同步讀到空檔會當成沒同步過，再把只剩自己游標的內容寫回去。
     d = _state()
     d.update(changes)
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATE_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(d), encoding="utf-8")
     os.replace(tmp, STATE_FILE)

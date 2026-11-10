@@ -47,6 +47,9 @@ if (-not $EnvFile) { $EnvFile = Join-Path $Root '.env.onprem' }
 $StateFile = "$EnvFile.cutover_state.json"
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
 $env:PYTHONIOENCODING = 'utf-8'
+# 正式主機用程式自己的虛擬環境（安裝腳本建立），沒有才用系統 python
+$Py = Join-Path $Root '.venv\Scripts\python.exe'
+if (-not (Test-Path $Py)) { $Py = 'python' }
 
 function Say-Step([string]$m) { Write-Host "`n== $m" -ForegroundColor Cyan }
 function Say-Ok  ([string]$m) { Write-Host "  OK   $m" -ForegroundColor Green }
@@ -82,6 +85,7 @@ function Show-Status {
     Say-Ok "設定檔：$EnvFile"
     Write-Host "  FORMS_ONPREM = $(Flag 'FORMS_ONPREM')；SYNC_WORKLOG = $(Flag 'SYNC_WORKLOG')"
     Write-Host "  WALL_INGEST_TOKEN：$(if (Has-EnvValue 'WALL_INGEST_TOKEN') {'已設定'} else {'未設定'})"
+    Write-Host "  BACKUP_DIR：$(if (Has-EnvValue 'BACKUP_DIR') {'已設定'} else {if (Has-EnvValue 'DATA_DIR') {'未設定（用 DATA_DIRackup）'} else {'未設定（切換前的備份會失敗，請先設 BACKUP_DIR 或 DATA_DIR）'}})"
     foreach ($n in 'NETLIFY_DATABASE_URL', 'NETLIFY_SITE_ID', 'NETLIFY_BLOBS_TOKEN') {
         Write-Host "  $n：$(if (UserVarSet $n) {'已設定'} else {'未設定'})"
     }
@@ -125,7 +129,7 @@ function Run-Py([string]$what, [string[]]$pyArgs) {
     Say-Do $what
     if (-not $Apply -or $SkipSystem) { return }
     Push-Location $Onprem
-    try { & python @pyArgs; if ($LASTEXITCODE -ne 0) { Stop-Here "$what 失敗（結束碼 $LASTEXITCODE）" } }
+    try { & $Py @pyArgs; if ($LASTEXITCODE -ne 0) { Stop-Here "$what 失敗（結束碼 $LASTEXITCODE）" } }
     finally { Pop-Location }
 }
 
@@ -208,7 +212,7 @@ if ($Mode -eq 'Rollback') {
     if ($since -and -not $SkipSystem) {
         $q = "from datetime import datetime as D; from app.db import SessionLocal, Inspection, Coordination, Finding; s=SessionLocal(); t=D.fromisoformat('$since'); " +
              "print('切換後內網新增：自主檢查表', s.query(Inspection).filter(Inspection.created_at >= t).count(), '張、協議表', s.query(Coordination).filter(Coordination.created_at >= t).count(), '張、缺失', s.query(Finding).filter(Finding.created_at >= t).count(), '筆')"
-        Push-Location $Onprem; try { & python -c $q } catch { Say-Warn '查不到切換後的筆數' } finally { Pop-Location }
+        Push-Location $Onprem; try { & $Py -c $q } catch { Say-Warn '查不到切換後的筆數' } finally { Pop-Location }
     }
     Say-Warn '切換後在內網新建或簽名的單，雲端沒有，退回後要人工補登；退回前先備份'
     Confirm-Step '確定要退回雲端？'

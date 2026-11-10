@@ -29,7 +29,14 @@ param(
     [switch]$CheckOnly,
     # 切換到內網填報（或 .env.onprem 已是 FORMS_ONPREM=true）：註冊出工推送改指內網、
     # 移除雲端表單同步。平常不要加——切換日由 cutover.ps1 處理
-    [switch]$Cutover
+    [switch]$Cutover,
+    # 正式主機：服務帳號（例 公司網域\svc-safetyops）。給了就把所有排程改成「不論使用者是否登入都執行」、
+    # 服務改成開機就啟動；執行時會跳出視窗輸入該帳號密碼（密碼不寫在任何檔案或命令列）。
+    # 不給＝開發筆電做法：服務在目前使用者登入時啟動
+    [string]$ServiceAccount = '',
+    # 正式主機的資料根目錄（例 D:\SafetyOps\data）：建立 uploads、state、logs、backup、brand、certs 子資料夾，
+    # 並檢查設定檔有沒有寫 DATA_DIR（資訊處只用設定檔、不用環境變數；腳本不改設定檔，只提醒）
+    [string]$DataRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +45,8 @@ $Root    = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Scripts = Join-Path $Root 'backend\scripts'
 $Onprem  = Join-Path $Root 'backend\onprem'
 $Hidden  = Join-Path $Scripts 'run_hidden.vbs'
+$Venv    = Join-Path $Root '.venv'
+$VenvPy  = Join-Path $Venv 'Scripts\python.exe'
 
 $script:Failed = @()
 
@@ -70,6 +79,16 @@ if ($py) {
 } else {
     Say-Bad ' 找不到 python。請先安裝 Python 3.11，安裝時務必勾選 Add to PATH'
 }
+# 正式主機用程式自己的虛擬環境（<程式>\.venv）：服務帳號的 PATH 跟安裝的人不同，
+# 用系統 python 常常「手動跑得動、排程跑不動」。各 run_*.cmd 有 .venv 就優先用它
+$Py = 'python'
+if ($ServiceAccount -or $DataRoot -or (Test-Path $VenvPy)) {
+    if (-not (Test-Path $VenvPy) -and -not $CheckOnly -and $py) {
+        & python -m venv $Venv
+        if ($?) { Say-Ok "建立虛擬環境 $Venv" } else { Say-Bad ' 建立虛擬環境失敗' }
+    }
+    if (Test-Path $VenvPy) { $Py = $VenvPy }
+}
 
 # --- 3. 資料庫 -------------------------------------------------------------
 # LocalDB 是「跟著登入使用者跑」的，主機沒人登入時排程會空轉。
@@ -80,7 +99,7 @@ if ($py) {
     # 不能直接 `... 2>$null`：$ErrorActionPreference='Stop' 之下，原生程式
     # 的 stderr 一經重導就變成終止性錯誤（實測 RemoteException），pyodbc
     # 還沒裝時整支腳本會死在這裡——而「還沒裝」正是新主機的常態。
-    try { $drivers = & python -c "import pyodbc;[print(d) for d in pyodbc.drivers()]" 2>$null }
+    try { $drivers = & $Py -c "import pyodbc;[print(d) for d in pyodbc.drivers()]" 2>$null }
     catch { $drivers = @() }
 }
 if ($drivers -match 'for SQL Server') {
@@ -113,9 +132,9 @@ if ($CheckOnly) {
 } elseif ($py) {
     Push-Location $Onprem
     try {
-        & python -m pip install --quiet -r requirements.txt
+        & $Py -m pip install --quiet -r requirements.txt
         if ($?) { Say-Ok 'requirements.txt' } else { Say-Bad ' requirements.txt 安裝失敗' }
-        & python -m pip install --quiet -r requirements-mssql.txt
+        & $Py -m pip install --quiet -r requirements-mssql.txt
         if ($?) { Say-Ok 'requirements-mssql.txt' } else { Say-Bad ' requirements-mssql.txt 安裝失敗' }
     } finally { Pop-Location }
 }
@@ -141,17 +160,48 @@ if (Test-Path $envFile) {
 '@
 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $Root 'logs') | Out-Null
+# 資料根目錄：程式與資料分開，換版只動程式資料夾（見 backend/onprem/app/paths.py）
+$envText0 = if (Test-Path $envFile) { Get-Content $envFile -Raw -Encoding UTF8 } else { '' }
+if ($DataRoot) {
+    $DataRoot = [IO.Path]::GetFullPath($DataRoot)
+    if ($DataRoot.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase)) {
+        Say-Bad " 資料根目錄不能在程式資料夾裡（$DataRoot）"
+    } elseif (-not $CheckOnly) {
+        foreach ($d in 'uploads', 'state', 'logs', 'backup', 'brand', 'certs') {
+            New-Item -ItemType Directory -Force -Path (Join-Path $DataRoot $d) | Out-Null
+        }
+        Say-Ok "資料根目錄 $DataRoot（uploads、state、logs、backup、brand、certs）"
+        if ($ServiceAccount) {
+            # 服務帳號要能寫資料根目錄（照片、日誌、備份都在這裡）
+            & icacls $DataRoot /grant "${ServiceAccount}:(OI)(CI)M" /T /Q | Out-Null
+            if ($?) { Say-Ok "已給 $ServiceAccount 資料根目錄修改權限" } else { Say-Bad " 給 $ServiceAccount 權限失敗" }
+        }
+    }
+    if ($envText0 -notmatch "(?m)^\s*DATA_DIR\s*=\s*\S") {
+        Say-Warn " 設定檔還沒有 DATA_DIR，請在 .env.onprem 加一行：DATA_DIR=$DataRoot"
+    }
+}
+if ($envText0 -match '(?m)^\s*DATA_DIR\s*=\s*\S') {
+    Say-Ok '設定檔已指定 DATA_DIR（照片、日誌、備份放資料根目錄）'
+} else {
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root 'logs') | Out-Null
+}
 if (-not $CheckOnly -and $py -and (Test-Path $envFile)) {
     Push-Location $Onprem
     try {
-        & python -c "from app.db import init_db; init_db(); print('db ready')"
+        & $Py -c "from app.db import init_db; init_db(); print('db ready')"
         if ($?) { Say-Ok '資料庫結構已建立' } else { Say-Bad ' 資料庫初始化失敗，看上方錯誤訊息' }
     } finally { Pop-Location }
 }
 
 # --- 6. 排程 ---------------------------------------------------------------
 Say-Step '6/7 工作排程'
+
+$script:Cred = $null
+if ($ServiceAccount -and -not $CheckOnly) {
+    $script:Cred = Get-Credential -UserName $ServiceAccount -Message 'SafetyOps 排程與服務要用的服務帳號密碼（只交給 Windows 工作排程器，不會存檔）'
+    if (-not $script:Cred) { Say-Bad ' 沒有輸入服務帳號密碼，排程改用目前使用者' }
+}
 
 function Register-SafetyOpsTask {
     param([string]$Name, [string]$Cmd, [Microsoft.Management.Infrastructure.CimInstance[]]$Trigger)
@@ -165,8 +215,14 @@ function Register-SafetyOpsTask {
     $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries -StartWhenAvailable `
         -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
-    Register-ScheduledTask -TaskName $Name -Action $action -Trigger $Trigger `
-        -Settings $set -Force | Out-Null
+    if ($script:Cred) {
+        # 不論使用者是否登入都執行（LogonType=Password），正式主機沒人登入也照跑
+        Register-ScheduledTask -TaskName $Name -Action $action -Trigger $Trigger -Settings $set `
+            -User $script:Cred.UserName -Password $script:Cred.GetNetworkCredential().Password -Force | Out-Null
+    } else {
+        Register-ScheduledTask -TaskName $Name -Action $action -Trigger $Trigger `
+            -Settings $set -Force | Out-Null
+    }
     Say-Ok $Name
 }
 
@@ -178,8 +234,10 @@ if ($CheckOnly) {
 
     # -AtLogOn 必須指定使用者：不指定等於「任何人登入都觸發」，那需要
     # 系統管理員權限，非管理員執行會 Access denied（實測）
-    Register-SafetyOpsTask 'SafetyOps-Server'    'run_server.cmd' `
-        (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME")
+    # 服務：正式主機（有服務帳號）開機就啟動；開發筆電在目前使用者登入時啟動
+    $serverTrigger = if ($script:Cred) { New-ScheduledTaskTrigger -AtStartup } `
+                     else { New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME" }
+    Register-SafetyOpsTask 'SafetyOps-Server'    'run_server.cmd' $serverTrigger
     Register-SafetyOpsTask 'SafetyOps-Weather'   'run_weather.cmd'        (& $every 15)
     Register-SafetyOpsTask 'SafetyOps-Face'      'run_face.cmd'           (& $every 5)
     $envText2 = if (Test-Path $envFile) { Get-Content $envFile -Raw } else { '' }
@@ -203,10 +261,17 @@ if ($CheckOnly) {
         Register-SafetyOpsTask 'SafetyOps-Sync'      'run_sync_forms.cmd' `
             @((New-ScheduledTaskTrigger -Daily -At '10:00'), (New-ScheduledTaskTrigger -Daily -At '18:00'))
     }
-    # 資料庫每日備份＋驗證（backend/tools/backup_db.py）。12:30 是筆電通常開著的時段；
-    # 錯過時開機後補跑（StartWhenAvailable）
-    Register-SafetyOpsTask 'SafetyOps-Backup'    'run_backup.cmd' `
-        (New-ScheduledTaskTrigger -Daily -At '12:30')
+    # 資料庫每日備份＋驗證（backend/tools/backup_db.py）。只在 .env.onprem 設了 BACKUP_DIR 才註冊：
+    # 開發筆電容量不夠不備份；正式主機設成資訊單位有備份的位置。錯過時開機後補跑（StartWhenAvailable）
+    if ($envText2 -match '(?m)^\s*(BACKUP_DIR|DATA_DIR)\s*=\s*\S') {
+        Register-SafetyOpsTask 'SafetyOps-Backup'    'run_backup.cmd' `
+            (New-ScheduledTaskTrigger -Daily -At '12:30')
+    } else {
+        if (Get-ScheduledTask -TaskName 'SafetyOps-Backup' -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName 'SafetyOps-Backup' -Confirm:$false
+        }
+        Say-Warn ' BACKUP_DIR、DATA_DIR 都未設定，不註冊資料庫備份（正式主機一定要設）'
+    }
     # 氣象歷史歸檔（分析用）：與同步同一時間，只抓已過完的日子，關機漏掉的日子下次自動補
     Register-SafetyOpsTask 'SafetyOps-WeatherArchive' 'run_weather_archive.cmd' `
         (New-ScheduledTaskTrigger -Daily -At '10:00')
@@ -238,6 +303,11 @@ if ($CheckOnly) {
 # 只對「私人／網域」放行，不對公用網路。這是給內網的戰情室大螢幕連的；
 # 工地電腦看的是雲端看板，不會連到這個埠。
 Say-Step '7/7 防火牆'
+# 封鎖規則優先於允許規則：python.exe 曾在「允許存取」視窗被按取消，就會留下封鎖規則，
+# 開了埠其他電腦還是連不上，而且沒有任何錯誤訊息
+$blocks = Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object { $_.Program -match 'python' } |
+    Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' -and $_.Enabled -eq 'True' }
+if ($blocks) { Say-Warn " 有 $(@($blocks).Count) 條封鎖 python.exe 連入的規則（$((@($blocks) | ForEach-Object Profile) -join '、')），其他電腦會連不上；請資訊處停用" }
 $ruleName = "SafetyOps-Dashboard-$Port"
 if ($CheckOnly) {
     Say-Warn ' CheckOnly，略過'
@@ -280,7 +350,8 @@ Write-Host @"
     https://<你的站台>/static/dashboard.html?k=<WALL_TOKEN>
 
 還要做的事：
- 1. 登出再登入一次，SafetyOps-Server 才會啟動（它掛在登入觸發）
+ 1. 服務啟動：有給 -ServiceAccount 的話重開機或執行 schtasks /run /tn SafetyOps-Server；
+    沒給的話登出再登入一次（開發筆電做法，掛在登入觸發）。之後開 http://<主機>:8000/health 應回 ok
  2. 電源設定改成「永不睡眠」，否則半夜收集程式會斷、內網看板資料會停住
  3. 確認雲端已設好 WALL_TOKEN，否則工地的 ?k= 網址無法免登入（回 401）
  4. 首次啟用先手動跑一次表單同步確認：

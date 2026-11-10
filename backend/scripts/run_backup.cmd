@@ -4,4 +4,5 @@ rem Keep this file ASCII-only.
 chcp 65001 >nul
 cd /d "%~dp0..\onprem"
 set PYTHONIOENCODING=utf-8
-python "%~dp0..\tools\backup_db.py" >> "%~dp0..\..\logs\backup.log" 2>&1
+call "%~dp0_common.cmd"
+"%PY%" "%~dp0..\tools\backup_db.py" >> "%LOGDIR%\backup.log" 2>&1

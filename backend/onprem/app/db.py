@@ -27,9 +27,19 @@ from sqlalchemy import (
 from sqlalchemy.dialects import mssql
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
+# 設定檔一定要在讀連線與路徑之前載入。收集程式是先 import 本模組、main() 才 load_env()——
+# 沒有這行，設定檔裡的 MSSQL_SERVER／UPLOAD_DIR 對收集程式無效，正式主機改用 SQL Server Express 時
+# 收集程式會靜靜連回 LocalDB。load_env 可重複呼叫；已存在的環境變數優先（測試站、雲端排程不受影響）
+from .envfile import load_env  # noqa: E402
+
+load_env()
+
+from .paths import data_path  # noqa: E402
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 上傳檔（照片、簽名、PDF、監視器截圖）的根目錄。各模組一律從這裡取，不各自拼路徑
-UPLOAD_DIR = os.environ.get("UPLOAD_DIR") or os.path.join(BASE_DIR, "uploads")  # 測試站另指資料夾
+# 優先序：UPLOAD_DIR（測試站另指）→ 正式主機 <DATA_DIR>/uploads → 開發機 backend/onprem/uploads
+UPLOAD_DIR = os.environ.get("UPLOAD_DIR") or data_path("uploads", os.path.join(BASE_DIR, "uploads"))
 
 
 def utf16_len(s: str) -> int:

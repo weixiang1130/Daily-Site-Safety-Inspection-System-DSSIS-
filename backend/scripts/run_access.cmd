@@ -4,4 +4,5 @@ rem Fails fast while firewall blocks 1433; starts working the moment it opens.
 chcp 65001 >nul
 cd /d "%~dp0..\onprem"
 set PYTHONIOENCODING=utf-8
-python -m collectors.access >> "%~dp0..\..\logs\access.log" 2>&1
+call "%~dp0_common.cmd"
+"%PY%" -m collectors.access >> "%LOGDIR%\access.log" 2>&1

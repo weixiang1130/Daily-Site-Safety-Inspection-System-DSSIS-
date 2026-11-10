@@ -1,0 +1,241 @@
+# -*- coding: utf-8 -*-
+"""打交付資訊處的部署包：完整包（第一次）或差異包（之後每次），並產生 MIS02 草稿。
+
+照資訊處的過版流程（docs/資訊處部署手冊.md、交接須知 §4）：
+- **從 git 的某個 commit 打包**（git archive），不從工作資料夾複製——沒 commit 的東西不會混進去
+- **只放內網要用的檔案**（雲端、工地檢視器、簡報都不放）
+- **永遠不放設定檔**（.env.onprem 由資訊處手動維護）；打包後再檢查一次，混進去就失敗
+- 差異包只放「基準 commit 之後新增或修改」的檔案，照原路徑；刪除的檔寫進 MIS02 請資訊處刪
+- 每個包都帶 VERSION.txt（commit、日期），/health 會回報，資訊處與我方都看得到線上是哪一版
+- .cmd 一律 CRLF、.ps1 保留 BOM（git archive 依 .gitattributes 輸出，打包後逐檔檢查）
+
+輸出到 repo 的 release/（已排除於版控）：
+    SafetyOps_完整包_<日期>_<commit>.zip
+    SafetyOps_差異包_<基準>_<commit>.zip
+    MIS02_<日期>_<commit>.md        ← 草稿：二、五、七 要人工補，其餘自動帶
+
+用法：
+    python backend/tools/make_deploy_package.py --full                     # 第一次：完整包（HEAD）
+    python backend/tools/make_deploy_package.py --base <已部署 commit>      # 之後：差異包
+    python backend/tools/make_deploy_package.py --full --ref <commit>      # 指定版本
+同一批還沒送出的包只留一個：重打時舊包改名「已取代_…」。
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import re
+import subprocess
+import sys
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "release"
+
+# 內網要用的檔案（目錄以 / 結尾）。新增內網功能用到新檔案時要加在這裡
+INCLUDE = [
+    "backend/onprem/",
+    "backend/scripts/",
+    "backend/tools/backup_db.py",
+    "backend/tools/push_worklog_onprem.py",
+    "backend/tools/migrate_cloud.py",
+    "backend/tools/cctv_review.py",
+    "backend/tools/cctv_review_prompt.md",
+    "backend/tools/make_deploy_package.py",
+    "backend/cloud-runner/_bootstrap.py",
+    "backend/cloud-runner/push_worklog.py",
+    "backend/data/forms.json",
+    "frontend/",
+    ".env.onprem.example",
+    "docs/資訊處部署手冊.md",
+    "docs/地端正式部署評估.md",
+    "docs/監視器危害辨識.md",
+    "docs/搬回內網進度.md",
+]
+# 就算在 INCLUDE 範圍內也不放
+EXCLUDE = re.compile(r"(^|/)(\.env\.onprem$|連線設定\.env$|.*\.local\.[^/]+$|Dockerfile$|site_runner\.py$)")
+FORBIDDEN = re.compile(r"(^|/)(\.env\.onprem|連線設定\.env)$|\.local\.|\.bak$|(^|/)uploads/")
+
+
+def git(*args: str) -> str:
+    # core.quotepath=false：中文檔名（docs/資訊處部署手冊.md）不要被轉成 "è…" 八進位跳脫
+    return subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=ROOT, check=True, capture_output=True,
+                          text=True, encoding="utf-8").stdout
+
+
+def wanted(path: str) -> bool:
+    if EXCLUDE.search(path):
+        return False
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in INCLUDE)
+
+
+def files_at(ref: str) -> list[str]:
+    return [p for p in git("ls-tree", "-r", "--name-only", ref).splitlines() if wanted(p)]
+
+
+def changes(base: str, ref: str) -> tuple[list[str], list[str]]:
+    out = git("diff", "--name-status", "--no-renames", f"{base}..{ref}")
+    am, deleted = [], []
+    for line in out.splitlines():
+        st, path = line.split("\t", 1)
+        if not wanted(path):
+            continue
+        (deleted if st.startswith("D") else am).append(path)
+    return sorted(am), sorted(deleted)
+
+
+def env_keys(ref: str) -> dict:
+    """某版範本裡的設定鍵（含註解掉的 # KEY=），用來比對設定檔異動。"""
+    try:
+        text = git("show", f"{ref}:.env.onprem.example")
+    except subprocess.CalledProcessError:
+        return {}
+    keys = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*(#\s*)?([A-Z][A-Z0-9_]+)\s*=(.*)$", line)
+        if m:
+            keys.setdefault(m.group(2), ("範本為註解範例" if m.group(1) else "範本值") + "：" + m.group(3).strip())
+    return keys
+
+
+def build_zip(ref: str, paths: list[str], dest: Path, version: str) -> None:
+    raw = subprocess.run(["git", "archive", "--format=zip", ref, "--", *paths], cwd=ROOT,
+                         check=True, capture_output=True).stdout
+    src = zipfile.ZipFile(io.BytesIO(raw))
+    problems = []
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+        for info in src.infolist():
+            if info.is_dir():
+                continue
+            if FORBIDDEN.search(info.filename):
+                problems.append(f"不該進包的檔案：{info.filename}")
+            data = src.read(info)
+            if info.filename.endswith(".cmd") and b"\n" in data and b"\r\n" not in data:
+                data = data.replace(b"\n", b"\r\n")
+            if info.filename.endswith(".ps1") and not data.startswith(b"\xef\xbb\xbf"):
+                problems.append(f".ps1 少了 BOM（PowerShell 5.1 會把中文讀成亂碼）：{info.filename}")
+            z.writestr(info.filename, data)
+        z.writestr("VERSION.txt", version)
+    if problems:
+        dest.unlink(missing_ok=True)
+        raise SystemExit("打包中止：\n  " + "\n  ".join(problems))
+
+
+def supersede(kind: str, keep: Path) -> None:
+    """同類舊包改名「已取代」：同一批只留一個包，資訊處才不會套錯。"""
+    for p in OUT.glob(f"SafetyOps_{kind}_*.zip"):
+        if p != keep:
+            p.rename(p.with_name("已取代_" + p.name))
+
+
+def supersede_notes(keep: Path) -> None:
+    for p in OUT.glob("MIS02_*.md"):
+        if p != keep:
+            p.rename(p.with_name("已取代_" + p.name))
+
+
+def mis02(ref: str, base: str | None, am: list[str], deleted: list[str], pkg: Path) -> str:
+    head = git("rev-parse", "--short", ref).strip()
+    log = git("log", "--format=- %s（%h）", f"{base}..{ref}" if base else "-20", "--", *INCLUDE).strip()
+    old, new = (env_keys(base) if base else {}), env_keys(ref)
+    added = [k for k in new if k not in old] if base else []
+    removed = [k for k in old if k not in new] if base else []
+    py = [p for p in am + deleted if p.endswith(".py")]
+    fe = [p for p in am if p.startswith("frontend/")]
+    db = [p for p in am if p.endswith("app/db.py")]
+    lines = [
+        f"# MIS02 更新說明（草稿，{datetime.now():%Y-%m-%d}）",
+        "",
+        "> 自動產生的部分已填好；**二、五、七要人工補寫**，送出前把本行刪掉。",
+        "",
+        "## 一、更新標的",
+        f"- 系統：職安填報系統（內網）｜環境：□ 測試 □ 正式",
+        f"- 版本：{'完整包' if not base else '差異包'}，基準 {base or '（首次部署）'} → {head}",
+        f"- 交付檔：`{pkg.name}`（內含 VERSION.txt，部署後 /health 的 version 應為 {head}）",
+        "",
+        "## 二、本次更新內容（逐項：改什麼 → 為什麼 → 使用者看得到的差別）",
+        "（以下是 commit 標題，請改寫成使用者看得懂的說明）",
+        log or "- （無）",
+        "",
+        "## 三、異動檔案清單",
+        f"- 新增／修改 {len(am)} 個：照原路徑覆蓋",
+        *[f"  - {p}" for p in am[:200]],
+        *(["  - …（其餘見壓縮檔）"] if len(am) > 200 else []),
+        f"- 刪除 {len(deleted)} 個：**請資訊處手動刪除**（差異包無法表達刪除）",
+        *[f"  - {p}" for p in deleted],
+        "- 是否需要重新編譯：**不需要**（Python，不編譯）",
+        f"- 是否需要重啟服務：{'**需要**（有 .py 異動）：重啟排程 SafetyOps-Server' if py or not base else '不需要（只動前端或文件）'}",
+        f"- 前端：{'有異動，靜態檔版本戳自動更新（?v=），部署後請使用者按 F5' if fe else '無異動'}",
+        "",
+        "## 四、設定檔異動  本次 " + ("■ 有 □ 無" if (added or removed) else "□ 有 ■ 無"),
+        "（設定檔 .env.onprem 由資訊處手動維護，交付包不含設定檔）",
+        *[f"- 新增 `{k}`（{new[k]}）：要不要設、不設會怎樣見部署手冊「五、設定鍵」與範本該鍵說明" for k in added],
+        *[f"- 刪除 `{k}`：可從設定檔移除，留著也不影響" for k in removed],
+        *(["- 本次無設定異動"] if not (added or removed) else []),
+        "",
+        "## 五、資料庫異動  本次 " + ("■ 有 □ 無（請補）" if db else "□ 有 ■ 無"),
+        ("- app/db.py 有異動：服務啟動時 init_db 會自動建立新表、補欄位（可重複執行）。"
+         "部署前先備份資料庫（backup_db.py）。不可逆的變更另外說明" if db else "- 本次無資料庫異動"),
+        "",
+        "## 六、部署後驗證",
+        "- 開 http://<主機>:8000/health：ok=true、version 為本版、config_warnings 與上次相同或更少",
+        "- 開 /api/whoami（登入後）：身分、角色、工地正確",
+        "- 首頁看得到畫面；F12 → Network 的 .css／.js 帶新的 ?v=；主控台沒有錯誤",
+        "- 本次功能：（請補具體步驟與預期結果）",
+        "",
+        "## 七、風險與回復",
+        "- 影響範圍：（請補）",
+        "- 回復：還原上一版的程式資料夾（或疊回上一個包）並重啟 SafetyOps-Server；有資料庫異動時另從備份還原",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="打交付資訊處的部署包")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--full", action="store_true", help="完整包（第一次部署）")
+    g.add_argument("--base", help="差異包：已部署的基準 commit")
+    ap.add_argument("--ref", default="HEAD", help="要打包的 commit（預設 HEAD）")
+    args = ap.parse_args()
+
+    if git("status", "--porcelain", "--", *INCLUDE).strip():
+        print("注意：交付範圍內有未提交的變更，**不會**進包（包只看 commit）", file=sys.stderr)
+    head = git("rev-parse", "--short", args.ref).strip()
+    when = git("log", "-1", "--format=%cd", "--date=format:%Y-%m-%d %H:%M", args.ref).strip()
+    version = f"{head}\n提交時間 {when}\n打包時間 {datetime.now():%Y-%m-%d %H:%M}\n"
+    OUT.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d")
+    if args.full:
+        paths, deleted = files_at(args.ref), []
+        kind = "完整包"
+        pkg = OUT / f"SafetyOps_{kind}_{stamp}_{head}.zip"
+    else:
+        base = git("rev-parse", "--short", args.base).strip()
+        paths, deleted = changes(base, args.ref)
+        kind = "差異包"
+        pkg = OUT / f"SafetyOps_{kind}_{base}_{head}.zip"
+        if not paths and not deleted:
+            print("基準之後交付範圍內沒有異動，不打包")
+            return 0
+    if paths:
+        build_zip(args.ref, paths, pkg, version)
+    else:
+        with zipfile.ZipFile(pkg, "w") as z:
+            z.writestr("VERSION.txt", version)
+    supersede(kind, pkg)
+    note = OUT / f"MIS02_{stamp}_{head}.md"
+    note.write_text(mis02(args.ref, None if args.full else base, paths, deleted, pkg), encoding="utf-8")
+    supersede_notes(note)
+    print(f"{kind}：{pkg.name}（{len(paths)} 個檔案，{pkg.stat().st_size / 1048576:.1f} MB）")
+    if deleted:
+        print(f"刪除 {len(deleted)} 個檔案，已寫進 MIS02")
+    print(f"MIS02 草稿：{note.name}")
+    print(f"資料夾：{OUT}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
