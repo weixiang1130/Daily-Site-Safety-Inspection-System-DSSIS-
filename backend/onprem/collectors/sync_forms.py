@@ -468,6 +468,11 @@ def sync_worklog_once(full: bool = False) -> tuple:
 
 def main() -> None:
     load_env()
+    # 切換到內網填報之後（FORMS_ONPREM=true），內網才是正本：再從雲端同步會把內網改過的
+    # 缺失蓋回雲端舊值、甚至依雲端清單刪掉。排程沒停掉（例如重跑安裝腳本）也不能動資料
+    if (env("FORMS_ONPREM", "") or "").strip().lower() == "true":
+        log("內網填報已開放（已切換），不再從雲端同步；請停用 SafetyOps-Sync 排程")
+        return
     init_db()
     interval = int(env("SYNC_INTERVAL", str(DEFAULT_INTERVAL)) or DEFAULT_INTERVAL)
     loop = "--loop" in sys.argv

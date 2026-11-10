@@ -26,7 +26,10 @@
 param(
     # 儀表板對外的埠。預設 8000，與 run_server.cmd 一致。
     [int]$Port = 8000,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    # 切換到內網填報（或 .env.onprem 已是 FORMS_ONPREM=true）：註冊出工推送改指內網、
+    # 移除雲端表單同步。平常不要加——切換日由 cutover.ps1 處理
+    [switch]$Cutover
 )
 
 $ErrorActionPreference = 'Stop'
@@ -184,11 +187,26 @@ if ($CheckOnly) {
     # 工地看板的資料來源：出工回報（LINE 群組經試算表）與職安署新知
     Register-SafetyOpsTask 'SafetyOps-Worklog'   'run_worklog.cmd'        (& $every 15)
     Register-SafetyOpsTask 'SafetyOps-OshaNews'  'run_osha_news.cmd'      (& $every 360)
-    # 表單與出工資料庫一天同步兩次。10:00 而非 07:00：工地早上 7 點多半還沒填表；
-    # 18:00 接住下午填的（缺失填寫集中在 16～17 點，只有 10:00 的話內網隔天才看得到）。
-    # 出工資料庫雲端每晚 00:07 已寫好，任何時間抓內容都一樣，跟表單同一輪免多喚醒雲端資料庫
-    Register-SafetyOpsTask 'SafetyOps-Sync'      'run_sync_forms.cmd' `
-        @((New-ScheduledTaskTrigger -Daily -At '10:00'), (New-ScheduledTaskTrigger -Daily -At '18:00'))
+    # 已切換到內網填報：內網是正本，不再從雲端同步；出工改由內網自己推送（不重複）
+    $isCutover = $Cutover -or ($envText2 -match '(?m)^\s*FORMS_ONPREM\s*=\s*true\s*$')
+    if ($isCutover) {
+        if (Get-ScheduledTask -TaskName 'SafetyOps-Sync' -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName 'SafetyOps-Sync' -Confirm:$false
+            Say-Warn ' 已切換：移除雲端表單同步 SafetyOps-Sync'
+        }
+        Register-SafetyOpsTask 'SafetyOps-PushWorklog' 'run_push_worklog.cmd' `
+            (New-ScheduledTaskTrigger -Daily -At '00:07')
+    } else {
+        # 表單與出工資料庫一天同步兩次。10:00 而非 07:00：工地早上 7 點多半還沒填表；
+        # 18:00 接住下午填的（缺失填寫集中在 16～17 點，只有 10:00 的話內網隔天才看得到）。
+        # 出工資料庫雲端每晚 00:07 已寫好，任何時間抓內容都一樣，跟表單同一輪免多喚醒雲端資料庫
+        Register-SafetyOpsTask 'SafetyOps-Sync'      'run_sync_forms.cmd' `
+            @((New-ScheduledTaskTrigger -Daily -At '10:00'), (New-ScheduledTaskTrigger -Daily -At '18:00'))
+    }
+    # 資料庫每日備份＋驗證（backend/tools/backup_db.py）。12:30 是筆電通常開著的時段；
+    # 錯過時開機後補跑（StartWhenAvailable）
+    Register-SafetyOpsTask 'SafetyOps-Backup'    'run_backup.cmd' `
+        (New-ScheduledTaskTrigger -Daily -At '12:30')
     # 氣象歷史歸檔（分析用）：與同步同一時間，只抓已過完的日子，關機漏掉的日子下次自動補
     Register-SafetyOpsTask 'SafetyOps-WeatherArchive' 'run_weather_archive.cmd' `
         (New-ScheduledTaskTrigger -Daily -At '10:00')

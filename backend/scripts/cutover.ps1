@@ -1,0 +1,250 @@
+﻿<#
+    切換到內網填報／退回雲端——把 docs/地端正式部署評估.md「切換日流程」做成腳本。
+
+    預設只「預演」：列出每一步會做什麼，什麼都不改。加 -Apply 才真的執行。
+
+    用法（在 repo 根目錄，用執行內網服務的那個帳號開 PowerShell）：
+
+        powershell -ExecutionPolicy Bypass -File backend\scripts\cutover.ps1                 # 檢查現況
+        powershell -ExecutionPolicy Bypass -File backend\scripts\cutover.ps1 -Mode Switch    # 預演切換
+        powershell -ExecutionPolicy Bypass -File backend\scripts\cutover.ps1 -Mode Switch -Apply
+        powershell -ExecutionPolicy Bypass -File backend\scripts\cutover.ps1 -Mode Rollback -Apply
+
+    切換（Switch）
+      1. 檢查：WALL_INGEST_TOKEN、雲端存取變數、資料庫連得上
+      2. 先備份資料庫（backup_db.py）
+      3. 搬遷：migrate_cloud.py 先 --dry-run，確認後正式搬（內網已開放填報時拒絕：會蓋掉內網的新簽名）
+      4. .env.onprem：FORMS_ONPREM=true、SYNC_WORKLOG=false（原值存到 .env.onprem.cutover_state.json）
+      5. 排程：停用雲端表單同步 SafetyOps-Sync、註冊出工推送改指內網 SafetyOps-PushWorklog
+      6. 重啟內網服務並確認簽核入口已打開
+      7. 列出要手動做的事（GitHub Actions、Netlify 排程函式、手機入口、雲端帳號）
+
+    退回（Rollback）
+      內網切換後新建或簽名的單，雲端沒有——退回後要人工補登。腳本會先列出這段期間內網新增的筆數。
+      還原 .env.onprem 的兩個值、啟用 SafetyOps-Sync、停用 SafetyOps-PushWorklog、重啟服務。
+
+    -EnvFile 可指定其他設定檔（測試用）；腳本不會印出任何設定值，只說有沒有設定。
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Check', 'Switch', 'Rollback')]
+    [string]$Mode = 'Check',
+    [switch]$Apply,
+    [string]$EnvFile = '',
+    [int]$Port = 8000,
+    # 測試用：不碰排程、不重啟服務、不跑備份與搬遷，只改設定檔與狀態檔
+    [switch]$SkipSystem
+)
+
+$ErrorActionPreference = 'Stop'
+$Root    = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$Scripts = Join-Path $Root 'backend\scripts'
+$Tools   = Join-Path $Root 'backend\tools'
+$Onprem  = Join-Path $Root 'backend\onprem'
+$Logs    = Join-Path $Root 'logs'
+if (-not $EnvFile) { $EnvFile = Join-Path $Root '.env.onprem' }
+# 狀態檔跟著設定檔放（.env.onprem.cutover_state.json，已被 .gitignore 的 .env.* 排除）
+$StateFile = "$EnvFile.cutover_state.json"
+New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+$env:PYTHONIOENCODING = 'utf-8'
+
+function Say-Step([string]$m) { Write-Host "`n== $m" -ForegroundColor Cyan }
+function Say-Ok  ([string]$m) { Write-Host "  OK   $m" -ForegroundColor Green }
+function Say-Warn([string]$m) { Write-Host "  注意 $m" -ForegroundColor Yellow }
+function Say-Todo([string]$m) { Write-Host "  手動 $m" -ForegroundColor Magenta }
+function Say-Do  ([string]$m) {
+    if ($Apply) { Write-Host "  執行 $m" -ForegroundColor White }
+    else        { Write-Host "  預演 $m（加 -Apply 才會做）" -ForegroundColor DarkGray }
+}
+function Stop-Here([string]$m) { Write-Host "  停止 $m" -ForegroundColor Red; exit 1 }
+
+# --- 設定檔：只讀鍵是否存在與旗標值，不印密碼 -------------------------------
+$Utf8 = New-Object System.Text.UTF8Encoding($false)
+function Read-EnvText { if (Test-Path $EnvFile) { [IO.File]::ReadAllText($EnvFile, $Utf8).TrimStart([char]0xFEFF) } else { '' } }
+function Get-EnvValue([string]$key) {
+    $m = [regex]::Match((Read-EnvText), "(?m)^\s*$([regex]::Escape($key))\s*=\s*(.*?)\s*$")
+    if ($m.Success) { $m.Groups[1].Value.Trim('"', "'") } else { $null }
+}
+function Has-EnvValue([string]$key) { $v = Get-EnvValue $key; return [bool]$v }
+function Set-EnvValue([string]$key, [string]$value) {
+    $text = Read-EnvText
+    $rx = "(?m)^\s*$([regex]::Escape($key))\s*=.*$"
+    if ([regex]::IsMatch($text, $rx)) { $text = [regex]::Replace($text, $rx, "$key=$value") }
+    else { $text = $text.TrimEnd("`r", "`n") + "`r`n$key=$value`r`n" }
+    [IO.File]::WriteAllText($EnvFile, $text, $Utf8)
+}
+function Flag([string]$key) { $v = Get-EnvValue $key; if ($null -eq $v) { '(未設定)' } else { $v } }
+function UserVarSet([string]$n) { [bool]([Environment]::GetEnvironmentVariable($n, 'Process') -or [Environment]::GetEnvironmentVariable($n, 'User')) }
+
+function Show-Status {
+    Say-Step '現況'
+    if (-not (Test-Path $EnvFile)) { Stop-Here "找不到設定檔 $EnvFile" }
+    Say-Ok "設定檔：$EnvFile"
+    Write-Host "  FORMS_ONPREM = $(Flag 'FORMS_ONPREM')；SYNC_WORKLOG = $(Flag 'SYNC_WORKLOG')"
+    Write-Host "  WALL_INGEST_TOKEN：$(if (Has-EnvValue 'WALL_INGEST_TOKEN') {'已設定'} else {'未設定'})"
+    foreach ($n in 'NETLIFY_DATABASE_URL', 'NETLIFY_SITE_ID', 'NETLIFY_BLOBS_TOKEN') {
+        Write-Host "  $n：$(if (UserVarSet $n) {'已設定'} else {'未設定'})"
+    }
+    if (-not $SkipSystem) {
+        foreach ($t in 'SafetyOps-Server', 'SafetyOps-Sync', 'SafetyOps-PushWorklog', 'SafetyOps-Backup') {
+            $task = Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+            Write-Host "  排程 $t：$(if ($task) { $task.State } else { '未註冊' })"
+        }
+    }
+    if (Test-Path $StateFile) { Write-Host "  上次切換紀錄：$StateFile" }
+}
+
+function Restart-Server {
+    Say-Do "重啟內網服務（埠 $Port）"
+    if (-not $Apply -or $SkipSystem) { return }
+    $c = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { Stop-Process -Id $c.OwningProcess -Force -Confirm:$false }
+    else    { Start-ScheduledTask -TaskName 'SafetyOps-Server' }
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep 2
+        if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { Say-Ok '服務已重新啟動'; return }
+    }
+    Stop-Here '服務 2 分鐘內沒有起來，請看 logs\server.log'
+}
+
+function Probe-Forms([bool]$expectOpen) {
+    if (-not $Apply -or $SkipSystem) { return }
+    $scheme = if (Get-EnvValue 'TLS_CERT_FILE') { 'https' } else { 'http' }
+    try {
+        Invoke-WebRequest "${scheme}://127.0.0.1:$Port/api/sign/pending" -UseBasicParsing -TimeoutSec 20 | Out-Null
+        $code = 200
+    } catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 } }
+    if ($code -eq 0) { Say-Warn '連不到內網服務，請看 logs\server.log'; return }
+    # 開放時未登入回 401；關著時回 404
+    $open = ($code -ne 404)
+    if ($open -eq $expectOpen) { Say-Ok "簽核入口狀態正確（HTTP $code）" }
+    else { Say-Warn "簽核入口狀態不如預期（HTTP $code），請檢查 .env.onprem 與服務日誌" }
+}
+
+function Run-Py([string]$what, [string[]]$pyArgs) {
+    Say-Do $what
+    if (-not $Apply -or $SkipSystem) { return }
+    Push-Location $Onprem
+    try { & python @pyArgs; if ($LASTEXITCODE -ne 0) { Stop-Here "$what 失敗（結束碼 $LASTEXITCODE）" } }
+    finally { Pop-Location }
+}
+
+function Confirm-Step([string]$q) {
+    if (-not $Apply -or $SkipSystem) { return }
+    $a = Read-Host "  $q 輸入 yes 繼續"
+    if ($a -ne 'yes') { Stop-Here '使用者取消' }
+}
+
+Write-Host "SafetyOps 切換工具：$Mode$(if ($Apply) {'（執行）'} else {'（預演）'})" -ForegroundColor White
+Show-Status
+if ($Mode -eq 'Check') { exit 0 }
+
+if ($Mode -eq 'Switch') {
+    Say-Step '1 前置檢查'
+    if ((Get-EnvValue 'FORMS_ONPREM') -eq 'true') { Stop-Here '已經是內網填報（FORMS_ONPREM=true），不能再切換或重新搬遷' }
+    if (-not (Has-EnvValue 'WALL_INGEST_TOKEN')) {
+        Say-Do '產生 WALL_INGEST_TOKEN 寫進設定檔（出工推送改指內網要用）'
+        if ($Apply) {
+            $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+            Set-EnvValue 'WALL_INGEST_TOKEN' (([BitConverter]::ToString($b)) -replace '-', '').ToLower()
+        }
+    } else { Say-Ok 'WALL_INGEST_TOKEN 已設定' }
+    $missing = @('NETLIFY_DATABASE_URL', 'NETLIFY_SITE_ID', 'NETLIFY_BLOBS_TOKEN' | Where-Object { -not (UserVarSet $_) })
+    if ($missing -and -not $SkipSystem) {
+        if ($Apply) { Stop-Here "雲端存取變數未設定：$($missing -join '、')（Windows 使用者環境變數）" }
+        Say-Warn "雲端存取變數未設定：$($missing -join '、')——正式切換前要設好"
+    }
+    Say-Todo '已公告停止填報、雲端設為唯讀（預計 1 小時）'
+    Confirm-Step '確認已公告並停止雲端填報？'
+
+    Say-Step '2 備份'
+    Run-Py '資料庫備份並驗證' @("$Tools\backup_db.py")
+
+    Say-Step '3 搬遷雲端資料'
+    $upload = Join-Path $Onprem 'uploads'
+    $db = if (Get-EnvValue 'MSSQL_DATABASE') { Get-EnvValue 'MSSQL_DATABASE' } else { 'SafetyOps' }
+    Run-Py '搬遷預演（--dry-run，不寫入）' @("$Tools\migrate_cloud.py", '--dry-run', '--target-db', $db, '--i-mean-production', '--upload-dir', $upload)
+    Confirm-Step '預演的筆數與檔案量看過了？'
+    Run-Py "正式搬遷到 $db" @("$Tools\migrate_cloud.py", '--target-db', $db, '--i-mean-production', '--upload-dir', $upload)
+
+    Say-Step '4 設定檔'
+    $state = @{ switched_at = (Get-Date).ToString('s'); FORMS_ONPREM = (Get-EnvValue 'FORMS_ONPREM'); SYNC_WORKLOG = (Get-EnvValue 'SYNC_WORKLOG') }
+    Say-Do "FORMS_ONPREM=true、SYNC_WORKLOG=false（原值 $($state.FORMS_ONPREM)／$($state.SYNC_WORKLOG) 存到狀態檔）"
+    if ($Apply) {
+        Copy-Item $EnvFile "$EnvFile.bak-$(Get-Date -Format yyyyMMdd_HHmmss)"
+        $state | ConvertTo-Json | Set-Content -Path $StateFile -Encoding UTF8
+        Set-EnvValue 'FORMS_ONPREM' 'true'
+        Set-EnvValue 'SYNC_WORKLOG' 'false'
+    }
+
+    Say-Step '5 排程'
+    Say-Do '停用 SafetyOps-Sync；註冊 SafetyOps-PushWorklog（每天 00:07，推內網）'
+    if ($Apply -and -not $SkipSystem) {
+        if (Get-ScheduledTask -TaskName 'SafetyOps-Sync' -ErrorAction SilentlyContinue) { Disable-ScheduledTask -TaskName 'SafetyOps-Sync' | Out-Null }
+        $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"{0}" "{1}"' -f (Join-Path $Scripts 'run_hidden.vbs'), (Join-Path $Scripts 'run_push_worklog.cmd'))
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+        Register-ScheduledTask -TaskName 'SafetyOps-PushWorklog' -Action $action -Trigger (New-ScheduledTaskTrigger -Daily -At '00:07') -Settings $set -Force | Out-Null
+        Say-Ok '排程已更新'
+    }
+
+    Say-Step '6 重啟與確認'
+    Restart-Server
+    Probe-Forms $true
+
+    Say-Step '7 手動事項'
+    Say-Todo '用驗證帳號抽查：首頁數字、待簽清單、三張單的 PDF、三張照片'
+    Say-Todo '手機入口網址與 QR code 改指內網 → 公告開放填報'
+    Say-Todo 'GitHub：停用 wallboard-external 工作流程；Netlify：停用 wallboard-tick 排程函式'
+    Say-Todo '雲端保留唯讀一個月後關閉；撤銷 NETLIFY_BLOBS_TOKEN；停用只在雲端用的本機帳號'
+    Say-Todo '出工推送：明天確認 logs\push_worklog.log 有寫入'
+    exit 0
+}
+
+if ($Mode -eq 'Rollback') {
+    Say-Step '1 確認'
+    if ((Get-EnvValue 'FORMS_ONPREM') -ne 'true') { Say-Warn '目前不是內網填報（FORMS_ONPREM 不是 true），只會把排程恢復成切換前' }
+    $since = $null
+    if (Test-Path $StateFile) { $since = (Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json).switched_at }
+    if ($since -and -not $SkipSystem) {
+        $q = "from datetime import datetime as D; from app.db import SessionLocal, Inspection, Coordination, Finding; s=SessionLocal(); t=D.fromisoformat('$since'); " +
+             "print('切換後內網新增：自主檢查表', s.query(Inspection).filter(Inspection.created_at >= t).count(), '張、協議表', s.query(Coordination).filter(Coordination.created_at >= t).count(), '張、缺失', s.query(Finding).filter(Finding.created_at >= t).count(), '筆')"
+        Push-Location $Onprem; try { & python -c $q } catch { Say-Warn '查不到切換後的筆數' } finally { Pop-Location }
+    }
+    Say-Warn '切換後在內網新建或簽名的單，雲端沒有，退回後要人工補登；退回前先備份'
+    Confirm-Step '確定要退回雲端？'
+    Run-Py '資料庫備份並驗證' @("$Tools\backup_db.py")
+
+    Say-Step '2 設定檔'
+    $prev = @{ FORMS_ONPREM = 'false'; SYNC_WORKLOG = 'true' }
+    if (Test-Path $StateFile) {
+        $st = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $st.FORMS_ONPREM) { $prev.FORMS_ONPREM = $st.FORMS_ONPREM }
+        if ($null -ne $st.SYNC_WORKLOG) { $prev.SYNC_WORKLOG = $st.SYNC_WORKLOG }
+    }
+    if (-not $prev.FORMS_ONPREM) { $prev.FORMS_ONPREM = 'false' }
+    if (-not $prev.SYNC_WORKLOG) { $prev.SYNC_WORKLOG = 'true' }
+    Say-Do "FORMS_ONPREM=$($prev.FORMS_ONPREM)、SYNC_WORKLOG=$($prev.SYNC_WORKLOG)"
+    if ($Apply) {
+        Copy-Item $EnvFile "$EnvFile.bak-$(Get-Date -Format yyyyMMdd_HHmmss)"
+        Set-EnvValue 'FORMS_ONPREM' $prev.FORMS_ONPREM
+        Set-EnvValue 'SYNC_WORKLOG' $prev.SYNC_WORKLOG
+    }
+
+    Say-Step '3 排程'
+    Say-Do '啟用 SafetyOps-Sync；停用 SafetyOps-PushWorklog'
+    if ($Apply -and -not $SkipSystem) {
+        if (Get-ScheduledTask -TaskName 'SafetyOps-Sync' -ErrorAction SilentlyContinue) { Enable-ScheduledTask -TaskName 'SafetyOps-Sync' | Out-Null }
+        else { Say-Warn 'SafetyOps-Sync 不存在：請重跑 setup_onprem_host.ps1（不加 -Cutover）' }
+        if (Get-ScheduledTask -TaskName 'SafetyOps-PushWorklog' -ErrorAction SilentlyContinue) { Disable-ScheduledTask -TaskName 'SafetyOps-PushWorklog' | Out-Null }
+    }
+
+    Say-Step '4 重啟與確認'
+    Restart-Server
+    Probe-Forms ($prev.FORMS_ONPREM -eq 'true')
+
+    Say-Step '5 手動事項'
+    Say-Todo '雲端取消唯讀；手機入口與 QR code 改回雲端'
+    Say-Todo 'GitHub：重新啟用 wallboard-external；Netlify：重新啟用 wallboard-tick'
+    Say-Todo '把上面列出的內網新增單據在雲端補登'
+    exit 0
+}

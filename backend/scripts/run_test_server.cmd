@@ -21,4 +21,9 @@ set WALL_INGEST_TOKEN=t0ken
 set SITE_AGENT_TOKEN=agent-t0ken
 set PYTHONIOENCODING=utf-8
 if not exist "%UPLOAD_DIR%" mkdir "%UPLOAD_DIR%"
-python -m uvicorn app.main:app --host 127.0.0.1 --port %1
+rem Phone test on company Wi-Fi: add a second arg  lan  (binds 0.0.0.0).
+rem Needs an inbound firewall rule for this port (Private/Domain) - ask before adding one.
+rem Demo accounts and fake tokens are exposed on the LAN while it runs; stop it after testing.
+set BIND=127.0.0.1
+if /i "%2"=="lan" set BIND=0.0.0.0
+python -m uvicorn app.main:app --host %BIND% --port %1
