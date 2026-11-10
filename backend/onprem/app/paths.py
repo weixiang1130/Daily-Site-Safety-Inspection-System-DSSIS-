@@ -37,3 +37,18 @@ def data_path(sub: str, legacy) -> str:
     """有 DATA_DIR 時回 <資料根目錄>/<sub>，否則回舊位置 legacy（行為不變）。"""
     root = data_root()
     return str(root / sub) if root else str(legacy)
+
+
+def log_dir() -> str:
+    """排程日誌資料夾（backend/scripts/_common.cmd 呼叫）：LOG_DIR → <DATA_DIR>/logs → <程式>/logs。
+
+    由 Python 用 app 同一支 parse_env 讀設定檔，launcher 不自己解析：等號前後的空白、
+    記事本存的 BOM、行尾空白，兩邊的理解才會一致（否則日誌和資料會靜靜分在兩個地方）。"""
+    from .envfile import load_env
+    load_env()
+    d = os.environ.get("LOG_DIR", "").strip()
+    return d or data_path("logs", CODE_ROOT / "logs")
+
+
+if __name__ == "__main__":
+    print(log_dir())

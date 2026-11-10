@@ -38,7 +38,6 @@ import argparse
 import os
 import re
 import sys
-import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -56,7 +55,6 @@ from sqlalchemy.pool import NullPool  # noqa: E402
 
 from app import db  # noqa: E402
 
-PREFIX = ""   # 檔名＝<資料庫名>_<日期>_<時間>.bak；資料夾專用，清舊檔只認這個格式
 
 
 def backup_dir() -> Path:
@@ -105,7 +103,7 @@ def qname(name: str) -> str:
 
 
 def file_re(dbname: str):
-    return re.compile(rf"^{re.escape(PREFIX + dbname)}_\d{{8}}_\d{{6}}\.bak$")
+    return re.compile(rf"^{re.escape(dbname)}_\d{{8}}_\d{{6}}\.bak$")
 
 
 def list_backups(folder: Path, dbname: str) -> list[Path]:
@@ -125,13 +123,22 @@ def restore_test(cur, dbname: str, bak: Path) -> None:
     files = cur.fetchall()
     while cur.nextset():
         pass
-    tmpdir = Path(tempfile.mkdtemp(prefix="safetyops_restore_"))
+    # 暫存庫的檔案放 SQL Server 自己的預設資料夾：還原檔案是 SQL Server 服務寫的，它一定寫得進去。
+    # 放這支程式的暫存資料夾的話，SQL Server Express（NT Service\MSSQL$SQLEXPRESS）沒有權限寫入，
+    # 還原演練永遠失敗（LocalDB 以登入者執行才剛好寫得進）。DROP DATABASE 會一併刪掉這些檔
+    cur.execute("SELECT CAST(SERVERPROPERTY('InstanceDefaultDataPath') AS nvarchar(4000)), "
+                "CAST(SERVERPROPERTY('InstanceDefaultLogPath') AS nvarchar(4000))")
+    data_dir, log_dir = cur.fetchone()
+    if not data_dir:
+        raise SystemExit("讀不到 SQL Server 的預設資料夾（InstanceDefaultDataPath），無法做還原測試")
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
     moves, params = [], []
     for i, f in enumerate(files):
         logical, ftype = f[0], f[2]
+        folder = (log_dir or data_dir) if ftype == "L" else data_dir
         ext = ".ldf" if ftype == "L" else ".mdf"
         moves.append("MOVE ? TO ?")
-        params += [logical, str(tmpdir / f"{tmpdb}_{i}{ext}")]
+        params += [logical, os.path.join(folder, f"{tmpdb}_{stamp}_{i}{ext}")]
     run(cur, f"IF DB_ID(?) IS NOT NULL BEGIN ALTER DATABASE {qname(tmpdb)} SET SINGLE_USER "
              f"WITH ROLLBACK IMMEDIATE; DROP DATABASE {qname(tmpdb)}; END", tmpdb)
     try:
@@ -145,15 +152,6 @@ def restore_test(cur, dbname: str, bak: Path) -> None:
     finally:
         run(cur, f"IF DB_ID(?) IS NOT NULL BEGIN ALTER DATABASE {qname(tmpdb)} SET SINGLE_USER "
                  f"WITH ROLLBACK IMMEDIATE; DROP DATABASE {qname(tmpdb)}; END", tmpdb)
-        for p in tmpdir.glob("*"):
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        try:
-            tmpdir.rmdir()
-        except OSError:
-            pass
 
 
 def main() -> int:
@@ -176,7 +174,7 @@ def main() -> int:
 
         folder.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        bak = folder / f"{PREFIX}{dbname}_{stamp}.bak"
+        bak = folder / f"{dbname}_{stamp}.bak"
         # 先寫到暫存名，驗證過才改名：備份到一半當機，不會留下一份看起來正常的檔案
         part = bak.with_suffix(".bak.part")
         started = datetime.now()

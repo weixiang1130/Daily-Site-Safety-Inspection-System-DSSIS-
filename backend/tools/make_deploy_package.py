@@ -12,7 +12,7 @@
 輸出到工作資料夾的 交付_資訊處/（repo 外面，repo 只放可公開的東西；--out 可改）：
     SafetyOps_完整包_<日期>_<commit>.zip
     SafetyOps_差異包_<基準>_<commit>.zip
-    MIS02_<日期>_<commit>.md        ← 草稿：二、五、七 要人工補，其餘自動帶
+    MIS02_<種類>_<日期>_<commit>.md ← 草稿（與同種類的包成對）：二、五、七 要人工補，其餘自動帶
 
 用法：
     python backend/tools/make_deploy_package.py --full                     # 第一次：完整包（HEAD）
@@ -66,25 +66,54 @@ def git(*args: str) -> str:
                           text=True, encoding="utf-8").stdout
 
 
-def wanted(path: str) -> bool:
+def wanted(path: str, include=None) -> bool:
     if EXCLUDE.search(path):
         return False
-    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in INCLUDE)
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in (include or INCLUDE))
 
 
-def files_at(ref: str) -> list[str]:
-    return [p for p in git("ls-tree", "-r", "--name-only", ref).splitlines() if wanted(p)]
+def include_at(ref: str):
+    """某版本的交付範圍（那一版本工具裡的 INCLUDE）。工具還不存在的舊版回 None。"""
+    import ast
+    try:
+        src = git("show", f"{ref}:backend/tools/make_deploy_package.py")
+    except subprocess.CalledProcessError:
+        return None
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "INCLUDE" for t in node.targets):
+            return ast.literal_eval(node.value)
+    return None
+
+
+def files_at(ref: str, include=None) -> list[str]:
+    """某版本裡要交付的檔。交付範圍用「那一版」工具的 INCLUDE（打舊版本的包時才不會套到新範圍）。"""
+    inc = include or include_at(ref) or INCLUDE
+    return [p for p in git("ls-tree", "-r", "--name-only", ref).splitlines() if wanted(p, inc)]
 
 
 def changes(base: str, ref: str) -> tuple[list[str], list[str]]:
+    """差異包要放的檔（新增／修改）與要請資訊處刪的檔。
+
+    除了內容有變的，還要比對兩版的交付範圍：基準之後才加進 INCLUDE 的檔，就算內容沒變，
+    資訊處手上也沒有，要放進包；從 INCLUDE 拿掉的檔，資訊處手上還有，要列為刪除。
+    （只看 git diff 的話這兩種都會漏——等於少做了一次「疊包驗證」。）"""
+    new_inc = include_at(ref) or INCLUDE
     out = git("diff", "--name-status", "--no-renames", f"{base}..{ref}")
-    am, deleted = [], []
+    am, deleted = set(), set()
     for line in out.splitlines():
         st, path = line.split("\t", 1)
-        if not wanted(path):
+        if not wanted(path, new_inc):
             continue
-        (deleted if st.startswith("D") else am).append(path)
-    return sorted(am), sorted(deleted)
+        (deleted if st.startswith("D") else am).add(path)
+    old_inc = include_at(base)
+    now = set(files_at(ref, new_inc))
+    if old_inc is None:
+        am |= now                    # 基準早於這支工具：當成第一次，全部放
+    else:
+        before = {p for p in git("ls-tree", "-r", "--name-only", base).splitlines() if wanted(p, old_inc)}
+        am |= now - before           # 新進交付範圍的檔
+        deleted |= before - now      # 退出交付範圍、或已刪除的檔
+    return sorted(am), sorted(deleted - am)
 
 
 def env_keys(ref: str) -> dict:
@@ -142,16 +171,11 @@ def _archive(p: Path, why: str) -> None:
     ledger.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def supersede(kind: str, keep: Path) -> None:
-    """同類舊包移進歸檔：同一批只留一個包，資訊處才不會套錯。"""
-    for p in OUT.glob(f"SafetyOps_{kind}_*.zip"):
-        if p != keep:
-            _archive(p, f"未送出即被 {keep.name} 取代")
-
-
-def supersede_notes(keep: Path) -> None:
-    for p in OUT.glob("MIS02_*.md"):
-        if p != keep:
+def supersede(kind: str, keep: Path, note: Path) -> None:
+    """同類舊包與它的 MIS02 一起移進歸檔：同一批只留一個包，資訊處才不會套錯。
+    只動同一類（完整包／差異包）——另一類待送的包連同它的 MIS02 原封不動。"""
+    for p in list(OUT.glob(f"SafetyOps_{kind}_*.zip")) + list(OUT.glob(f"MIS02_{kind}_*.md")):
+        if p not in (keep, note):
             _archive(p, f"未送出即被 {keep.name} 取代")
 
 
@@ -248,10 +272,10 @@ def main() -> int:
     else:
         with zipfile.ZipFile(pkg, "w") as z:
             z.writestr("VERSION.txt", version)
-    supersede(kind, pkg)
-    note = OUT / f"MIS02_{stamp}_{head}.md"
+    # MIS02 檔名帶種類，與它的包成對（舊格式 MIS02_<日期>_<commit>.md 不會被自動歸檔）
+    note = OUT / f"MIS02_{kind}_{stamp}_{head}.md"
+    supersede(kind, pkg, note)
     note.write_text(mis02(args.ref, None if args.full else base, paths, deleted, pkg), encoding="utf-8")
-    supersede_notes(note)
     print(f"{kind}：{pkg.name}（{len(paths)} 個檔案，{pkg.stat().st_size / 1048576:.1f} MB）")
     if deleted:
         print(f"刪除 {len(deleted)} 個檔案，已寫進 MIS02")

@@ -5,13 +5,13 @@
 這裡**強制**把目標設成本機的內網服務，不管 .env.onprem 裡的 CLOUD_INGEST_URL 指向哪裡——
 排程一打開就推雲端，會和切換後的內網資料各走各的。
 
-- 目標：ONPREM_INGEST_URL；沒設時用 http(s)://127.0.0.1:<PORT>/api/v1/ingest/external
-  （設了 TLS_CERT_FILE 就用 https。內部憑證的名稱若不是 127.0.0.1，請設 ONPREM_INGEST_URL 用主機名稱）
+- 目標：ONPREM_INGEST_URL；沒設時 http://127.0.0.1:<PORT>/api/v1/ingest/external，
+  設了 TLS_CERT_FILE 則用 https://<本機完整電腦名稱>:<PORT>（憑證上的名稱）。名稱不同時請設 ONPREM_INGEST_URL
 - 權杖：內網的 WALL_INGEST_TOKEN
 - 內網沒開 FORMS_ONPREM 時，推送入口回 404、什麼都不寫——切換前誤開排程也不會出事
 
 排程：backend/scripts/run_push_worklog.cmd，SafetyOps-PushWorklog 每天 00:07。
-setup_onprem_host.ps1 預設**不註冊**，加 -Cutover 才註冊（切換日由 cutover.ps1 處理）。
+setup_onprem_host.ps1 以服務帳號註冊、切換前先停用；切換日由 cutover.ps1 啟用。
 
 用法（參數照傳給 push_worklog.py）：
     python backend/tools/push_worklog_onprem.py --dry-run
@@ -43,8 +43,13 @@ def main() -> int:
 
     url = pick("ONPREM_INGEST_URL")
     if not url:
-        scheme = "https" if pick("TLS_CERT_FILE") else "http"
-        url = f"{scheme}://127.0.0.1:{pick('PORT') or '8000'}/api/v1/ingest/external"
+        if pick("TLS_CERT_FILE"):
+            # 內部憑證上的名稱是主機名稱，連 127.0.0.1 一定驗不過：改用本機完整電腦名稱
+            import socket
+            host, scheme = socket.getfqdn(), "https"
+        else:
+            host, scheme = "127.0.0.1", "http"
+        url = f"{scheme}://{host}:{pick('PORT') or '8000'}/api/v1/ingest/external"
     token = pick("WALL_INGEST_TOKEN")
     if not token:
         print("內網的 WALL_INGEST_TOKEN 未設定，無法推送", file=sys.stderr)
@@ -58,7 +63,11 @@ def main() -> int:
     try:
         runpy.run_path(str(script), run_name="__main__")
     except SystemExit as e:
-        return int(e.code or 0)
+        # sys.exit("訊息") 的 code 是字串：印出原訊息、回 1，不要讓 int() 再丟一次例外蓋掉原因
+        if e.code is None or isinstance(e.code, int):
+            return int(e.code or 0)
+        print(e.code, file=sys.stderr)
+        return 1
     return 0
 
 

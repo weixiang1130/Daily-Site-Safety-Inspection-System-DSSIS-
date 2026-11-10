@@ -148,7 +148,7 @@ if (Test-Path $envFile) {
     # 少了這兩個，表單同步抓不到雲端填報的單——內網看不到新缺失，
     # 而排程本身照樣「執行成功」，只有日誌看得到原因，很難察覺
     foreach ($k in 'CLOUD_API_URL', 'CLOUD_SYNC_TOKEN') {
-        if ($envText -notmatch "(?m)^\s*$k\s*=\s*\S") {
+        if ($envText -notmatch "(?m)^[ \t]*$k[ \t]*=[ \t]*[^\s]") {
             Say-Warn " $k 未設定，表單同步不會進來"
         }
     }
@@ -164,7 +164,7 @@ if (Test-Path $envFile) {
 $envText0 = if (Test-Path $envFile) { Get-Content $envFile -Raw -Encoding UTF8 } else { '' }
 if ($DataRoot) {
     $DataRoot = [IO.Path]::GetFullPath($DataRoot)
-    if ($DataRoot.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase)) {
+    if (($DataRoot.TrimEnd('\') + '\').StartsWith($Root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
         Say-Bad " 資料根目錄不能在程式資料夾裡（$DataRoot）"
     } elseif (-not $CheckOnly) {
         foreach ($d in 'uploads', 'state', 'logs', 'backup', 'brand', 'certs') {
@@ -172,12 +172,21 @@ if ($DataRoot) {
         }
         Say-Ok "資料根目錄 $DataRoot（uploads、state、logs、backup、brand、certs）"
         if ($ServiceAccount) {
-            # 服務帳號要能寫資料根目錄（照片、日誌、備份都在這裡）
-            & icacls $DataRoot /grant "${ServiceAccount}:(OI)(CI)M" /T /Q | Out-Null
-            if ($?) { Say-Ok "已給 $ServiceAccount 資料根目錄修改權限" } else { Say-Bad " 給 $ServiceAccount 權限失敗" }
+            # 資料根目錄有工人照片、簽名與整個資料庫的備份檔（含帳號密碼雜湊）：不繼承上層的「Users 可讀」，
+            # 只給 SYSTEM、系統管理員完全控制、服務帳號修改
+            & icacls $DataRoot /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${ServiceAccount}:(OI)(CI)M" /T /Q | Out-Null
+            if ($?) { Say-Ok "資料根目錄權限：只有 SYSTEM、系統管理員與 $ServiceAccount" } else { Say-Bad " 設定資料根目錄權限失敗" }
+            # SQL Server 以它自己的服務帳號寫備份檔：給它 backup 子資料夾的修改權限
+            $sqlSvc = Get-Service -Name 'MSSQL$SQLEXPRESS' -ErrorAction SilentlyContinue
+            if ($sqlSvc) {
+                & icacls (Join-Path $DataRoot 'backup') /grant 'NT Service\MSSQL$SQLEXPRESS:(OI)(CI)M' /Q | Out-Null
+                if ($?) { Say-Ok 'SQL Server Express 可寫入 backup\' } else { Say-Warn ' 給 SQL Server 服務帳號 backup\ 權限失敗，備份會失敗' }
+            } else {
+                Say-Warn ' 用公司既有 SQL Server 時，請資訊處給它的服務帳號 backup\ 的寫入權限（或設 BACKUP_DIR 指到它寫得進去的地方）'
+            }
         }
     }
-    if ($envText0 -notmatch "(?m)^\s*DATA_DIR\s*=\s*\S") {
+    if ($envText0 -notmatch "(?m)^[ \t]*DATA_DIR[ \t]*=[ \t]*[^\s]") {
         Say-Warn " 設定檔還沒有 DATA_DIR，請在 .env.onprem 加一行：DATA_DIR=$DataRoot"
     }
 }
@@ -186,7 +195,7 @@ if ($ServiceAccount -and (Test-Path $envFile) -and -not $CheckOnly) {
     & icacls $envFile /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' "${ServiceAccount}:R" /Q | Out-Null
     if ($?) { Say-Ok '.env.onprem 權限：只有 SYSTEM、系統管理員可改，服務帳號唯讀' } else { Say-Bad ' 設定 .env.onprem 檔案權限失敗' }
 }
-if ($envText0 -match '(?m)^\s*DATA_DIR\s*=\s*\S') {
+if ($envText0 -match '(?m)^[ \t]*DATA_DIR[ \t]*=[ \t]*[^\s]') {
     Say-Ok '設定檔已指定 DATA_DIR（照片、日誌、備份放資料根目錄）'
 } else {
     New-Item -ItemType Directory -Force -Path (Join-Path $Root 'logs') | Out-Null
@@ -251,24 +260,28 @@ if ($CheckOnly) {
     Register-SafetyOpsTask 'SafetyOps-Worklog'   'run_worklog.cmd'        (& $every 15)
     Register-SafetyOpsTask 'SafetyOps-OshaNews'  'run_osha_news.cmd'      (& $every 360)
     # 已切換到內網填報：內網是正本，不再從雲端同步；出工改由內網自己推送（不重複）
-    $isCutover = $Cutover -or ($envText2 -match '(?m)^\s*FORMS_ONPREM\s*=\s*true\s*$')
-    if ($isCutover) {
-        if (Get-ScheduledTask -TaskName 'SafetyOps-Sync' -ErrorAction SilentlyContinue) {
-            Unregister-ScheduledTask -TaskName 'SafetyOps-Sync' -Confirm:$false
-            Say-Warn ' 已切換：移除雲端表單同步 SafetyOps-Sync'
+    $isCutover = $Cutover -or ($envText2 -match '(?m)^[ \t]*FORMS_ONPREM[ \t]*=[ \t]*true[ \t]*\r?$')
+    # 表單與出工資料庫一天同步兩次。10:00 而非 07:00：工地早上 7 點多半還沒填表；
+    # 18:00 接住下午填的（缺失填寫集中在 16～17 點，只有 10:00 的話內網隔天才看得到）。
+    # 出工資料庫雲端每晚 00:07 已寫好，任何時間抓內容都一樣，跟表單同一輪免多喚醒雲端資料庫
+    Register-SafetyOpsTask 'SafetyOps-Sync'      'run_sync_forms.cmd' `
+        @((New-ScheduledTaskTrigger -Daily -At '10:00'), (New-ScheduledTaskTrigger -Daily -At '18:00'))
+    # 切換後的出工推送改指內網。兩個排程都先以同一個身分註冊好，切換日只改啟用狀態：
+    # cutover.ps1 若自己註冊，會變成「目前登入的管理員、只在登入時執行」，正式主機半夜不會跑
+    Register-SafetyOpsTask 'SafetyOps-PushWorklog' 'run_push_worklog.cmd' `
+        (New-ScheduledTaskTrigger -Daily -At '00:07')
+    if (Get-ScheduledTask -TaskName 'SafetyOps-PushWorklog' -ErrorAction SilentlyContinue) {
+        if ($isCutover) {
+            Disable-ScheduledTask -TaskName 'SafetyOps-Sync' | Out-Null
+            Say-Warn ' 已切換到內網填報：停用雲端表單同步 SafetyOps-Sync、啟用出工推送 SafetyOps-PushWorklog'
+        } else {
+            Disable-ScheduledTask -TaskName 'SafetyOps-PushWorklog' | Out-Null
+            Say-Ok 'SafetyOps-PushWorklog 已註冊、先停用（切換日由 cutover.ps1 啟用）'
         }
-        Register-SafetyOpsTask 'SafetyOps-PushWorklog' 'run_push_worklog.cmd' `
-            (New-ScheduledTaskTrigger -Daily -At '00:07')
-    } else {
-        # 表單與出工資料庫一天同步兩次。10:00 而非 07:00：工地早上 7 點多半還沒填表；
-        # 18:00 接住下午填的（缺失填寫集中在 16～17 點，只有 10:00 的話內網隔天才看得到）。
-        # 出工資料庫雲端每晚 00:07 已寫好，任何時間抓內容都一樣，跟表單同一輪免多喚醒雲端資料庫
-        Register-SafetyOpsTask 'SafetyOps-Sync'      'run_sync_forms.cmd' `
-            @((New-ScheduledTaskTrigger -Daily -At '10:00'), (New-ScheduledTaskTrigger -Daily -At '18:00'))
     }
     # 資料庫每日備份＋驗證（backend/tools/backup_db.py）。只在 .env.onprem 設了 BACKUP_DIR 才註冊：
     # 開發筆電容量不夠不備份；正式主機設成資訊單位有備份的位置。錯過時開機後補跑（StartWhenAvailable）
-    if ($envText2 -match '(?m)^\s*(BACKUP_DIR|DATA_DIR)\s*=\s*\S') {
+    if ($envText2 -match '(?m)^[ \t]*(BACKUP_DIR|DATA_DIR)[ \t]*=[ \t]*[^\s]') {
         Register-SafetyOpsTask 'SafetyOps-Backup'    'run_backup.cmd' `
             (New-ScheduledTaskTrigger -Daily -At '12:30')
     } else {
@@ -282,7 +295,7 @@ if ($CheckOnly) {
         (New-ScheduledTaskTrigger -Daily -At '10:00')
     # 監視器隨機截圖（AI 危害辨識用）：每 10 分鐘醒來，只在當天的隨機時點才拍，
     # 其餘時間不連 NVR。沒設 CCTV_SNAP_SOURCES 時一張都不拍（日誌會寫原因）
-    if ($envText2 -match '(?m)^\s*CCTV_SNAP_SOURCES\s*=\s*\S') {
+    if ($envText2 -match '(?m)^[ \t]*CCTV_SNAP_SOURCES[ \t]*=[ \t]*[^\s]') {
         Register-SafetyOpsTask 'SafetyOps-CctvSnapshot' 'run_cctv_snapshot.cmd' (& $every 10)
     } else {
         Say-Warn ' CCTV_SNAP_SOURCES 未設定，略過監視器隨機截圖排程'

@@ -854,7 +854,9 @@ function sunExposedCrews() {
     const m = text.match(SUN_EXPOSED);
     if (!m) continue;
     const c = reportVendor(r.vendor, r.trade);
-    const name = c.vendor || (c.work && c.work !== '未標示廠商' ? c.work : r.vendor);
+    // 沒寫廠商的列：用工種代稱；都沒有就略過，不要在卡片上列出空白或 undefined
+    const name = String(c.vendor || (c.work && c.work !== '未標示廠商' ? c.work : '') || r.vendor || r.trade || '').trim();
+    if (!name) continue;
     const work = String(r.tasks || r.trade || m[0]).trim();
     if (!byName.has(name)) byName.set(name, { name, work });
   }
