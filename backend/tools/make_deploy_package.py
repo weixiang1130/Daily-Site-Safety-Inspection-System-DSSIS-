@@ -134,8 +134,12 @@ def _archive(p: Path, why: str) -> None:
     if not ledger.exists():
         ledger.write_text("# 已交付歸檔帳本\n\n資訊處手上有哪一版、下次打包的基準，從這裡查。\n\n"
                           "| 內容 | 版本與基準 | 狀態 |\n|---|---|---|\n", encoding="utf-8")
-    with ledger.open("a", encoding="utf-8") as f:
-        f.write(f"| {dest.name} | — | {why}（{datetime.now():%Y-%m-%d}） |\n")
+    # 插在表格最後一列之後（帳本表格下面可能有人工寫的「目前待送」等說明，不能接在檔尾）
+    row = f"| {dest.name} | — | {why}（{datetime.now():%Y-%m-%d}） |"
+    lines = ledger.read_text(encoding="utf-8").splitlines()
+    last = max((i for i, ln in enumerate(lines) if ln.startswith("|")), default=len(lines) - 1)
+    lines.insert(last + 1, row)
+    ledger.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def supersede(kind: str, keep: Path) -> None:
