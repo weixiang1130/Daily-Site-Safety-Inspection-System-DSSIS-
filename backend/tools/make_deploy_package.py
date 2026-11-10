@@ -18,8 +18,10 @@
     python backend/tools/make_deploy_package.py --full                     # 第一次：完整包（HEAD）
     python backend/tools/make_deploy_package.py --base <已部署 commit>      # 之後：差異包
     python backend/tools/make_deploy_package.py --full --ref <commit>      # 指定版本
-同一批還沒送出的包只留一個：重打時舊包改名「已取代_…」並移進 交付_資訊處/已交付歸檔/，
-在那裡的 README.md 帳本記一列（部署確認後也在帳本記上線日期，下次的 --base 從帳本查）。
+    加 --why "功能盤點修正"：取代舊包的原因寫進帳本
+同一批還沒送出的包只留一個：重打時同種類的舊包與它的 MIS02 改名「已取代_…」移進
+交付_資訊處/已交付歸檔/，在那裡的 README.md 帳本一版記一列，並依交付資料夾現況重寫「目前待送」一行
+（不用再手改；同一版重打只覆蓋、不記列）。部署確認後在帳本記上線日期，下次的 --base 從帳本查。
 """
 from __future__ import annotations
 
@@ -156,30 +158,87 @@ def build_zip(ref: str, paths: list[str], dest: Path, version: str) -> None:
         raise SystemExit("打包中止：\n  " + "\n  ".join(problems))
 
 
-def _archive(p: Path, why: str) -> None:
-    """改名「已取代_」移進 已交付歸檔/，並在帳本 README.md 記一列。"""
+LEDGER_HEAD = ("# 已交付歸檔帳本\n\n資訊處手上有哪一版、下次打包的基準（`make_deploy_package.py --base`），從這裡查。\n"
+               "送出後在「狀態」補上送出日期；資訊處部署、我方驗收（/health 的 version）後補上上線日期。\n\n"
+               "| 內容 | 版本與基準 | 狀態 |\n|---|---|---|\n")
+PENDING_MARK = "**目前待送**"
+_PKG_RX = re.compile(r"^SafetyOps_(完整包|差異包)_([0-9a-f]+|\d{8})_([0-9a-f]+)\.zip$")
+_MIS_RX = re.compile(r"^MIS02_(完整包|差異包)_\d{8}_([0-9a-f]+)\.md$")
+
+
+def _ledger() -> Path:
     arc = OUT / "已交付歸檔"
     arc.mkdir(exist_ok=True)
-    dest = arc / ("已取代_" + p.name)
-    p.replace(dest)
-    ledger = arc / "README.md"
-    if not ledger.exists():
-        ledger.write_text("# 已交付歸檔帳本\n\n資訊處手上有哪一版、下次打包的基準，從這裡查。\n\n"
-                          "| 內容 | 版本與基準 | 狀態 |\n|---|---|---|\n", encoding="utf-8")
-    # 插在表格最後一列之後（帳本表格下面可能有人工寫的「目前待送」等說明，不能接在檔尾）
-    row = f"| {dest.name} | — | {why}（{datetime.now():%Y-%m-%d}） |"
-    lines = ledger.read_text(encoding="utf-8").splitlines()
+    led = arc / "README.md"
+    if not led.exists():
+        led.write_text(LEDGER_HEAD, encoding="utf-8")
+    return led
+
+
+def _pending() -> list[tuple[str, str, str, Path, Path | None]]:
+    """交付資料夾裡現有的包（種類、基準或日期、commit、包、配對的 MIS02）。包與 MIS02 以種類＋commit 配對。"""
+    notes = {}
+    for m in filter(None, (_MIS_RX.match(p.name) for p in OUT.glob("MIS02_*.md"))):
+        notes[(m.group(1), m.group(2))] = OUT / m.group(0)
+    out = []
+    for m in filter(None, (_PKG_RX.match(p.name) for p in sorted(OUT.glob("SafetyOps_*.zip")))):
+        kind, mid, head = m.groups()
+        out.append((kind, mid, head, OUT / m.group(0), notes.get((kind, head))))
+    return out
+
+
+def _desc(kind: str, mid: str, head: str) -> str:
+    return f"完整包 {head}" if kind == "完整包" else f"差異包 {mid}→{head}"
+
+
+def _write_ledger(new_rows: list[str]) -> None:
+    """一版一列插在表格最後一列之後；「目前待送」一行依交付資料夾現況重寫（不靠人工改）。"""
+    led = _ledger()
+    lines = led.read_text(encoding="utf-8").splitlines()
     last = max((i for i, ln in enumerate(lines) if ln.startswith("|")), default=len(lines) - 1)
-    lines.insert(last + 1, row)
-    ledger.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    lines[last + 1:last + 1] = new_rows
+    items = []
+    for kind, mid, head, pkg, note in _pending():
+        what = "首次部署用的完整包" if kind == "完整包" else f"差異包，基準 {mid}"
+        pair = f"`{pkg.name}`＋`{note.name}`" if note else f"`{pkg.name}`（**缺 MIS02**）"
+        items.append(f"{pair}（{what}，尚未送出）")
+    pending = (f"{PENDING_MARK}（在上一層 `交付_資訊處/`）：" + ("；".join(items) if items else "無") + "。")
+    idx = next((i for i, ln in enumerate(lines) if ln.startswith(PENDING_MARK)), None)
+    if idx is None:
+        lines[last + 1 + len(new_rows):last + 1 + len(new_rows)] = ["", pending]
+    else:
+        lines[idx] = pending
+    led.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def supersede(kind: str, keep: Path, note: Path) -> None:
-    """同類舊包與它的 MIS02 一起移進歸檔：同一批只留一個包，資訊處才不會套錯。
-    只動同一類（完整包／差異包）——另一類待送的包連同它的 MIS02 原封不動。"""
-    for p in list(OUT.glob(f"SafetyOps_{kind}_*.zip")) + list(OUT.glob(f"MIS02_{kind}_*.md")):
-        if p not in (keep, note):
-            _archive(p, f"未送出即被 {keep.name} 取代")
+def _to_archive(f: Path, arc: Path) -> str:
+    """改名「已取代_」移進歸檔；歸檔裡已有同名檔（同一版重打又被取代）時加時間，不蓋掉舊的。"""
+    dest = arc / ("已取代_" + f.name)
+    if dest.exists():
+        dest = dest.with_name(f"{dest.stem}_{datetime.now():%H%M%S}{dest.suffix}")
+    f.replace(dest)
+    return dest.name
+
+
+def supersede(kind: str, keep: Path, note: Path, head: str, why: str = "") -> None:
+    """同類舊包與它的 MIS02 一起改名「已取代_」移進 已交付歸檔/，帳本一版記一列，並重寫「目前待送」。
+    同一批只留一個包，資訊處才不會套錯。只動同一類（完整包／差異包）——另一類待送的包連同它的
+    MIS02 原封不動。舊格式的 MIS02（MIS02_<日期>_<commit>.md）不會被自動歸檔。"""
+    arc = _ledger().parent
+    rows, seen = [], set()
+    for k, mid, old, pkg, mnote in _pending():
+        if k != kind or pkg == keep:
+            continue
+        files = [f for f in (pkg, mnote) if f is not None and f != note]
+        names = "、".join(_to_archive(f, arc) for f in files)
+        seen.update(files)
+        rows.append(f"| {names} | {_desc(k, mid, old)} | 未送出即被 {head} {kind}取代"
+                    f"（{(why + '，') if why else ''}{datetime.now():%Y-%m-%d}） |")
+    # 包已不在、只剩 MIS02 的（例如手動刪了包）也一併收走
+    for p in OUT.glob(f"MIS02_{kind}_*.md"):
+        if p != note and p not in seen:
+            rows.append(f"| {_to_archive(p, arc)} | — | 包已不在，MIS02 被 {head} {kind}取代時一併歸檔（{datetime.now():%Y-%m-%d}） |")
+    _write_ledger(rows)
 
 
 def mis02(ref: str, base: str | None, am: list[str], deleted: list[str], pkg: Path) -> str:
@@ -246,6 +305,7 @@ def main() -> int:
     g.add_argument("--base", help="差異包：已部署的基準 commit")
     ap.add_argument("--ref", default="HEAD", help="要打包的 commit（預設 HEAD）")
     ap.add_argument("--out", help="輸出資料夾（預設 repo 外的 交付_資訊處/）")
+    ap.add_argument("--why", help="這版取代舊包的原因（寫進帳本，例：功能盤點修正）")
     args = ap.parse_args()
     global OUT
     if args.out:
@@ -277,8 +337,8 @@ def main() -> int:
             z.writestr("VERSION.txt", version)
     # MIS02 檔名帶種類，與它的包成對（舊格式 MIS02_<日期>_<commit>.md 不會被自動歸檔）
     note = OUT / f"MIS02_{kind}_{stamp}_{head}.md"
-    supersede(kind, pkg, note)
     note.write_text(mis02(args.ref, None if args.full else base, paths, deleted, pkg), encoding="utf-8")
+    supersede(kind, pkg, note, head, args.why or "")
     print(f"{kind}：{pkg.name}（{len(paths)} 個檔案，{pkg.stat().st_size / 1048576:.1f} MB）")
     if deleted:
         print(f"刪除 {len(deleted)} 個檔案，已寫進 MIS02")
