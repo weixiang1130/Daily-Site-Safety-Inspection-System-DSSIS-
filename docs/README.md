@@ -349,12 +349,14 @@ uvicorn app.main:app --host 0.0.0.0 --port 8010 --workers 2
 ```
 
 - `uploads/` 需掛載持久化磁碟（照片、簽名圖、產出的 PDF）
-- PDF 中文字型使用 reportlab 內建的 CID 字型 `MSung-Light`，**不需安裝任何字型檔**，Linux 容器可直接跑
+- PDF 中文字型嵌入 `NotoSansTC-Regular.ttf`（與雲端同一支）；字型檔不在才退回 reportlab 內建的 `MSung-Light`
 - 前端不依賴任何 CDN，內網離線環境也能用
 
 ### 階段二：搬回公司內網
 
-只需改環境變數，程式碼不用動：
+**現況（2026-11-09）**：雲端的填報 API 已全部搬進內網，測試站驗收與本機切換演練都通過；正式站靠 `FORMS_ONPREM` 關著入口，設成 `true` 才打開簽核、已填單據、出工資料庫與系統管理。剩外網入口、常駐主機、SQL Server Express 與憑證要資訊單位處理。評估與切換日步驟見 `docs/地端正式部署評估.md` 第五、六節，進度與切換清單見 `docs/搬回內網進度.md`，架構圖在 `docs/架構圖/`。
+
+資料庫與權杖只需改環境變數：
 
 ```bash
 set MSSQL_SERVER=SRV-DB01
@@ -411,7 +413,7 @@ set INGEST_TOKENS=vendor-a:<權杖>,vendor-b:<權杖>,vendor-c:<權杖>
   - 不設 `ERP_DB_*` 時退回「只認手動開通」。
   - ERP 唯讀帳號的**密碼放 Windows 使用者變數 `FINOPS_PWD`**，不寫進 `.env.onprem` 或任何檔案；
     設好或改了之後要重新啟動 SafetyOps-Server 排程（舊的程序拿不到新變數）。
-- **開通帳號**（地端沒有帳號管理頁，用指令）：
+- **開通帳號**（公司 AD 帳號一律用指令；`FORMS_ONPREM=true` 時的系統管理頁只管工地、廠商與本機帳號密碼）：
   ```
   cd backend/onprem
   python -m app.ad_users add <AD帳號> <姓名> <角色> [工地代碼] [--emp 工號]
