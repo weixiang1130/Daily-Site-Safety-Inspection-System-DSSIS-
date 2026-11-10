@@ -283,6 +283,8 @@ html.board-scale{background:#050506}
 .act li::before{content:"";position:absolute;left:.15rem;top:.55em;width:.375rem;height:.375rem;border-radius:50%;background:var(--lv)}
 .act-sun{margin:.125rem 0 0;font-size:.9375rem;color:var(--warn)}
 .act-sun b{margin:0 .2rem}
+.act-exp{margin:.125rem 0 0;font-size:.9375rem;line-height:1.35;color:var(--fg)}
+.act-exp b{display:block;font-size:.8125rem;font-weight:600;color:var(--warn)}
 .act cite{margin-top:auto;padding-top:.25rem;font-size:.75rem}
 
 /* ---- 本日出工：左欄摘要（總數、各棟、上月）＋右欄明細表 ---- */

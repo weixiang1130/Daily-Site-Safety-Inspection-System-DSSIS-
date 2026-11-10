@@ -806,12 +806,22 @@ function renderEnvActions(st) {
   const parts = [];
   const h = st.heat;
   if (h) {
-    const list = (h.reminders && h.reminders.length ? h.reminders : h.focus || []).slice(0, 2);
+    const crews = h.level >= 2 ? sunExposedCrews() : [];
+    // 有日曬工項要列時，措施只留一條，卡片才放得下
+    const list = (h.reminders && h.reminders.length ? h.reminders : h.focus || []).slice(0, crews.length ? 1 : 2);
     const sun = h.if_direct_sun && h.if_direct_sun.level > h.level
       ? `<p class="act-sun" title="${esc(h.if_direct_sun.principle || '')}">日曬下視同<b>${esc(h.if_direct_sun.name)}</b></p>` : '';
-    parts.push(card(h.level, '熱危害・熱指數', h.name || '', fmt(h.value), '°C',
-      list.map(item).join(''), sun, '熱危害預防指引、設施規則§324-6',
-      `${h.basis || '職安署《高氣溫作業熱危害預防指引》'}；職業安全衛生設施規則第324-6條。${h.principle || ''}`));
+    const names = crews.map(c => c.name);
+    const exp = crews.length
+      ? `<p class="act-exp" title="${esc(crews.map(c => `${c.name}：${c.work}`).join('\n'))}">`
+        + `<b>可能日曬作業</b>${esc(names.slice(0, 3).join('、'))}${names.length > 3 ? ` 等 ${names.length} 家` : ''}`
+        + '・優先輪休、補水</p>' : '';
+    // 熱指數是一個固定測站的環境參考值：不含日射，也代表不了每個人實際的熱暴露
+    // （研討會：氣象站或 App 指數適合初步參考，不宜直接等同工作者現場暴露）
+    parts.push(card(h.level, '熱危害・熱指數（測站參考值）', h.name || '', fmt(h.value), '°C',
+      list.map(item).join(''), sun + exp, '熱危害預防指引、設施規則§324-6',
+      `${h.basis || '職安署《高氣溫作業熱危害預防指引》'}；職業安全衛生設施規則第324-6條。${h.principle || ''}`
+      + '本數值為工地固定測站的環境參考值，不含日照輻射，非個人暴露量；日曬作業區實際熱負荷可能更高。'));
   }
   const n = st.noise;
   if (n) {
@@ -827,6 +837,28 @@ function renderEnvActions(st) {
       '職業安全衛生設施規則第300條：勞工 8 小時日時量平均音壓級超過 85 分貝時，應使勞工戴用有效之耳塞、耳罩等防音防護具。本數值為即時音壓級，非 8 小時日時量平均值。'));
   }
   el.innerHTML = parts.join('') || '<p class="empty">無熱指數與噪音讀數</p>';
+}
+
+// 可能在日曬下作業的工項。熱指數只看氣溫與濕度，曬太陽的作業（樓板、屋頂、外牆施工架、
+// 鋼構吊裝、開挖…）實際熱負荷比測站值高；熱危害第二級以上時把今天出工裡的這些廠商點出來。
+// 只是提醒，不另判等級：關鍵字比對工種、施作項目與廠商欄原文（常連工項一起寫）
+const SUN_EXPOSED = /樓板|版筋|版模|頂版|屋頂|屋面|頂樓|澆置|灌漿|混凝土|鋼筋|鋼構|吊裝|外牆|外飾|施工架|鷹架|防水|瀝青|鋪面|道路|整地|土方|開挖|連續壁/;
+
+/** 今日出工中可能日曬作業的廠商：[{name, work}]，同一家合併。 */
+function sunExposedCrews() {
+  const rows = (DATA.worklog && DATA.worklog.rows) || [];
+  const byName = new Map();
+  for (const r of rows) {
+    if (r.headcount === 0) continue;
+    const text = [r.trade, r.tasks, r.vendor].filter(Boolean).join(' ');
+    const m = text.match(SUN_EXPOSED);
+    if (!m) continue;
+    const c = reportVendor(r.vendor, r.trade);
+    const name = c.vendor || (c.work && c.work !== '未標示廠商' ? c.work : r.vendor);
+    const work = String(r.tasks || r.trade || m[0]).trim();
+    if (!byName.has(name)) byName.set(name, { name, work });
+  }
+  return [...byName.values()];
 }
 
 /** 工具列的參考讀數（溫度、濕度、風速、粉塵）。熱指數與噪音在「環境監測與

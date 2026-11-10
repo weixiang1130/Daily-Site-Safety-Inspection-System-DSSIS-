@@ -142,6 +142,8 @@ html.theme-news .act-lv{font:900 2rem/1.05 var(--serif);color:var(--ink)}
 html.theme-news .act.lv2 .act-lv,html.theme-news .act.lv3 .act-lv,html.theme-news .act.lv4 .act-lv{color:var(--red)}
 html.theme-news .act li{font-family:var(--body-serif);color:var(--ink)}
 html.theme-news .act li b{font:600 .6875rem var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--n500)}
+html.theme-news .act-exp{font-family:var(--body-serif);color:var(--ink)}
+html.theme-news .act-exp b{font:600 .6875rem var(--mono);letter-spacing:.1em;color:var(--red)}
 html.theme-news .act li::before{background:var(--ink)}
 html.theme-news .act-sun{font-family:var(--body-serif);font-style:italic;color:var(--ink);border-top:1px solid var(--muted-rule);padding-top:.375rem}
 html.theme-news .act-sun b{color:var(--red);font-style:normal}
