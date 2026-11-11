@@ -563,20 +563,35 @@ def activity(request: Request):
     return {"ok": bool(current_user(request))}
 
 
-def _winauth_page(status: int, msg: str, headers=None) -> Response:
-    """Windows 自動登入沒成功時給人看的頁面（瀏覽器不支援、取消、未開通…）。"""
+def _password_url(target: str, extra: str = "") -> str:
+    return ("/static/index.html?manual=1" + extra
+            + (f"&next={quote(target)}" if target != "/static/home.html" else ""))
+
+
+def _winauth_401(target: str, headers: dict) -> Response:
+    """NTLM 握手要的 401。瀏覽器自動送 Windows 身分時看不到這頁；放棄（不是公司電腦、網址不在內部網站清單、
+    帳密視窗按取消）時才會顯示，所以內容就是立刻轉到帳號密碼登入，不再多一頁要人點。"""
     import html
-    body = (
-        '<!doctype html><meta charset="utf-8"><title>登入</title>'
-        '<link rel="stylesheet" href="/static/brand.css"><link rel="stylesheet" href="/static/style.css">'
-        '<div class="auth-wrap"><div class="card"><h2>無法自動登入</h2>'
-        f'<p>{html.escape(msg)}</p>'
-        '<p><a href="/static/index.html?manual=1"><button style="width:100%">改用帳號密碼登入</button></a></p>'
-        '<p style="font-size:13px">要查卡在哪一段（人員資料、ERP 角色）：開 '
-        '<a href="/api/whoami/windows">/api/whoami/windows</a>（只診斷、不登入）</p>'
-        '</div></div>')
-    return Response(body, status_code=status, media_type="text/html; charset=utf-8",
-                    headers=headers or {})
+    url = html.escape(_password_url(target, "&note=nowin"))
+    body = (f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={url}">'
+            f'<title>登入</title><a href="{url}">改用帳號密碼登入</a>')
+    return Response(body, status_code=401, media_type="text/html; charset=utf-8", headers=headers)
+
+
+def _to_password(request: Request, target: str, kind: str, msg: str) -> Response:
+    """自動登入沒成功：直接帶到帳號密碼登入頁（2026-11-11 使用者：中間那頁「無法自動登入」多點一次、沒有用）。
+    原因放 session（不放網址：可能含部門等個人資料），登入頁取一次就清掉。
+    kind：win＝這台電腦的 Windows 驗證不通、再試也一樣（登入頁記住，之後直接顯示帳密）；retry＝這一次沒成功
+    （握手中斷等，下次照常再試）；account＝帳號本身被擋（未開通、離職、沒有角色、ERP 連不上——打密碼也會得到
+    同樣結果，登入頁要講清楚）。"""
+    request.session["login_note"] = {"kind": kind, "msg": msg[:300]}
+    return RedirectResponse(_password_url(target, "&note=1"), status_code=302)
+
+
+@app.get("/api/login/note")
+def login_note(request: Request):
+    """登入頁取自動登入失敗的原因（取一次就清掉）。"""
+    return {"note": request.session.pop("login_note", None)}
 
 
 @app.get("/api/login/windows")
@@ -589,27 +604,26 @@ def login_windows(request: Request, next: str = "/static/home.html"):
     target = next if next.startswith("/static/") and "//" not in next else "/static/home.html"
     header = request.headers.get("authorization", "")
     if not header:
-        return _winauth_page(401, "瀏覽器沒有自動提供 Windows 帳號（不是公司電腦、或網址不在內部網站清單）。",
-                             {"WWW-Authenticate": "NTLM"})
+        return _winauth_401(target, {"WWW-Authenticate": "NTLM"})
     client = request.scope.get("client") or ("?", 0)
     try:
         kind, value = winauth.step(tuple(client), header, tls=request.url.scheme == "https")
     except winauth.WinAuthError as e:
         print(f"[auth] Windows 自動登入失敗：{e}")
-        # 不再回 401＋WWW-Authenticate：瀏覽器會改跳帳密視窗、一直重跳，使用者看不到這頁的說明
-        return _winauth_page(403, str(e))
+        # 不回 401＋WWW-Authenticate：瀏覽器會改跳帳密視窗、一直重跳。直接帶去帳號密碼登入
+        return _to_password(request, target, "win" if e.persistent else "retry", str(e))
     if kind == "challenge":
-        return _winauth_page(401, "驗證中…", {"WWW-Authenticate": value})
+        return _winauth_401(target, {"WWW-Authenticate": value})
 
     domain, _, account = value.rpartition("\\")
     # 只認公司網域：本機的 Windows 帳號（或 Guest）也能通過 NTLM，不能讓它們對到公司帳號
     if not AD_DOMAIN or domain.lower() != AD_DOMAIN.lower():
         print(f"[auth] Windows 自動登入拒絕：非公司網域帳號 {value}")
-        return _winauth_page(403, "目前登入 Windows 的不是公司網域帳號。")
+        return _to_password(request, target, "win", "目前登入 Windows 的不是公司網域帳號")
     try:
         user = user_for_ad_account(account)
     except LoginError as e:
-        return _winauth_page(e.status, e.message)
+        return _to_password(request, target, "account", e.message)
     # 縱深防禦：管理員權限最大，自動登入萬一被中繼（見 winauth.py）損害也最大，
     # 所以管理員一律輸入密碼。真的要開放才設 WINAUTH_ALLOW_ADMIN=true。
     if user.role == "admin" and not WINAUTH_ALLOW_ADMIN:
@@ -1204,6 +1218,85 @@ def findings_analytics(days: int = 30, site_id: int = None, db: Session = Depend
     out = finding_breakdown(q.all(), date.today())
     out["days"] = days
     return out
+
+
+@app.get("/api/today-feed")
+def today_feed(db: Session = Depends(get_db), user=Depends(need_login)):
+    """首頁「今日動態」：今天發生的事依時間排（新的在上）。只有地端有（branding.analytics）。
+    開立缺失、回報改善、複驗結案、監視器初判（中、高）、監視器排除、表單送出。不帶人名。
+    首頁每分鐘輪詢：每一類一個查詢（不逐筆查）、各自依時間新到舊取上限。"""
+    from sqlalchemy.orm import joinedload
+    from .db import CctvHazardCheck, CctvHazardFinding, CctvHazardReview
+    lo = datetime.combine(date.today(), datetime.min.time())
+    hi = lo + timedelta(days=1)
+    items = []
+
+    def add(at, kind, tone, text, href):
+        if at is not None and lo <= at < hi:
+            items.append({"at": at.isoformat(timespec="seconds"), "time": at.strftime("%H:%M"),
+                          "kind": kind, "tone": tone, "text": text, "href": href})
+
+    rows = (db.query(Finding).options(joinedload(Finding.site))
+            .filter((Finding.created_at >= lo) | (Finding.fixed_at >= lo) | (Finding.verified_at >= lo))
+            .order_by(func.coalesce(Finding.verified_at, Finding.fixed_at, Finding.created_at).desc())
+            .limit(200).all())
+    for f in rows:
+        no = f"F{f.id:06d}"
+        where = f.building or (f.site.name if f.site else "")
+        what = f"{f.hazard_label or '其他'}（{where}）" if where else (f.hazard_label or "其他")
+        src = "監視器" if f.source == "cctv" else ""
+        add(f.created_at, "open", "warn", f"開立{src}缺失 {no}・{what}", "/static/findings.html")
+        # 立即改善：開立時就記了改善時間（與建立時間只差幾毫秒），不另列「回報改善」
+        onsite = f.created_at is not None and f.fixed_at is not None and abs(
+            (f.fixed_at - f.created_at).total_seconds()) < 60
+        if f.fixed_at and not onsite:
+            add(f.fixed_at, "fixed", "neutral", f"回報改善 {no}・{what}", "/static/findings.html?status=fixed")
+        add(f.verified_at, "verified", "ok", f"複驗結案 {no}・{what}", "/static/findings.html?status=closed")
+
+    if cctv.snap_configured():
+        sevname = {3: "高", 2: "中"}
+        # 每張截圖只算第一次判讀：判讀規則改版會把近 7 天的截圖整批重判，不能每次都冒出一堆「今天的初判」
+        first = (db.query(CctvHazardReview.snapshot_id, func.min(CctvHazardReview.id).label("rid"))
+                 .group_by(CctvHazardReview.snapshot_id).subquery())
+        q = (db.query(CctvHazardReview, CctvSnapshot)
+             .join(first, first.c.rid == CctvHazardReview.id)
+             .join(CctvSnapshot, CctvSnapshot.id == CctvHazardReview.snapshot_id)
+             .filter(CctvHazardReview.reviewed_at >= lo, CctvHazardReview.reviewed_at < hi,
+                     CctvHazardReview.risk_level >= 2)
+             .order_by(CctvHazardReview.reviewed_at.desc()).limit(60))
+        reviews = q.all()
+        cats = {}
+        if reviews:
+            for rid, cat in (db.query(CctvHazardFinding.review_id, CctvHazardFinding.category)
+                             .filter(CctvHazardFinding.review_id.in_([rv.id for rv, _ in reviews]),
+                                     CctvHazardFinding.severity >= 2)):
+                cats.setdefault(rid, set()).add(cat)
+        for rv, sn in reviews:
+            # 補判前幾天漏判的截圖：寫出拍攝日期，免得被當成今天的畫面
+            shot = sn.taken_at.strftime("%H:%M") if sn.taken_at >= lo else sn.taken_at.strftime("%m/%d %H:%M")
+            add(rv.reviewed_at, "cctv", "critical" if rv.risk_level >= 3 else "warn",
+                f"監視器初判 {sn.camera_label or sn.camera}（{shot} 拍）：{sevname.get(rv.risk_level, '')}"
+                f"・{'、'.join(sorted(cats.get(rv.id, ()))) or '危害'}", f"/static/cctv-hazards.html?snap={sn.id}")
+        # 確認屬實會開立缺失，上面「開立監視器缺失」已經列了，這裡只列排除（同一個動作不列兩次）
+        for c in (db.query(CctvHazardCheck)
+                  .filter(CctvHazardCheck.checked_at >= lo, CctvHazardCheck.checked_at < hi,
+                          CctvHazardCheck.status != "confirmed")
+                  .order_by(CctvHazardCheck.checked_at.desc()).limit(60)):
+            add(c.checked_at, "check", "neutral", "監視器查核：排除一項初判", "/static/findings.html#cc")
+
+    titles = dict(db.query(FormTemplate.form_code, FormTemplate.title).all())
+    for i in (db.query(Inspection).filter(Inspection.submitted_at >= lo, Inspection.submitted_at < hi)
+              .order_by(Inspection.submitted_at.desc()).limit(60)):
+        add(i.submitted_at, "form", "neutral",
+            f"自主檢查表送出：{titles.get(i.form_code, i.form_code)}{f'（{i.building}）' if i.building else ''}"
+            f"{f'，不合格 {i.fail_count} 項' if i.fail_count else ''}", "/static/records.html")
+    for c in (db.query(Coordination).filter(Coordination.submitted_at >= lo, Coordination.submitted_at < hi)
+              .order_by(Coordination.submitted_at.desc()).limit(60)):
+        add(c.submitted_at, "form", "neutral",
+            f"協議巡視紀錄送出{f'（{c.building}）' if c.building else ''}", "/static/records.html")
+
+    items.sort(key=lambda x: x["at"], reverse=True)
+    return {"date": date.today().isoformat(), "items": items[:40], "total": len(items)}
 
 
 @app.get("/api/findings/summary")

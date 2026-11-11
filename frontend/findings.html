@@ -203,6 +203,8 @@ let me = null;
 
 (async () => {
   renderBrand('system_name');
+  // 篩選列（工地／狀態／區間）捲動時固定在版頭下方，往下看清單時隨時可改條件
+  stickyBar(document.getElementById('site').closest('.card'));
 
   const r = await API.get('/api/me');
   if (!r.user) { location.href = '/static/index.html'; return; }

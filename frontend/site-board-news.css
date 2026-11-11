@@ -222,3 +222,5 @@ html.theme-news .site-board button:focus-visible,html.theme-news .site-board a:f
    放在檔案最後：上面寫了 font: 簡寫的規則會把 font-variant-numeric 重設回預設，
    同權重時後寫的才贏。 */
 html.theme-news .site-board *{font-variant-numeric:lining-nums tabular-nums;font-feature-settings:"lnum" 1,"tnum" 1}
+/* 輪播進度、載入骨架：報紙版用墨色、不用品牌藍 */
+html.theme-news .ticks{--tick-on:var(--ink)}html.theme-news .ticks i{background:var(--muted-rule);border-radius:0}html.theme-news .skel{border-radius:0}

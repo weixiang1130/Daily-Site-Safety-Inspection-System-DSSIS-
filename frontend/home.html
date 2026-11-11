@@ -64,14 +64,24 @@
   .ana-cols { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:var(--sp-3) var(--sp-6); }
   @media (max-width:1000px) { .ana-cols { grid-template-columns:1fr; } }
   .ana h3 { font-size:var(--fs-sm); margin:0 0 var(--sp-2); color:var(--text-secondary); }
-  .bars .r { display:grid; grid-template-columns:7.5em minmax(0,1fr) 2.5em; gap:8px; align-items:center; font-size:var(--fs-sm); margin-bottom:4px; }
-  .bars .lbl { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .bars .track { height:10px; background:var(--bg-sunken); border-radius:var(--radius-sm); overflow:hidden; }
-  .bars .track i { display:block; height:100%; background:var(--slate-600, #4a5d73); border-radius:var(--radius-sm); }
-  .bars .v { text-align:right; font-variant-numeric:tabular-nums; }
   .spark { display:flex; align-items:flex-end; gap:3px; height:140px; }   /* 與旁邊兩欄 6 條長條等高 */
   .spark div { flex:1; background:var(--slate-500, #6b7d92); border-radius:2px 2px 0 0; min-height:2px; }
   .spark-labels { display:flex; justify-content:space-between; font-size:var(--fs-xs); color:var(--text-muted); margin-top:4px; }
+  .spark div { transform-origin:bottom; animation:spark-grow 500ms cubic-bezier(.2,.8,.2,1) both; }
+  @keyframes spark-grow { from { transform:scaleY(0); } to { transform:scaleY(1); } }
+
+  /* 今日動態：今天發生的事依時間排，新的一列淡入（參考 arena.ai 的即時動態卡） */
+  .feed { max-height:340px; display:flex; flex-direction:column; }
+  .feed a { display:grid; grid-template-columns:3.2em 6px minmax(0,1fr); gap:10px; align-items:center;
+            padding:7px 4px; border-bottom:1px solid var(--border); color:inherit; text-decoration:none; font-size:var(--fs-sm); }
+  .feed a:last-child { border-bottom:0; }
+  .feed a:hover { background:var(--bg-sunken); }
+  .feed .t { font-family:var(--font-mono); font-size:var(--fs-xs); color:var(--text-muted); }
+  .feed .mark { width:6px; height:6px; border-radius:50%; background:var(--border-strong); }
+  .feed .warn .mark { background:var(--warn-600); } .feed .critical .mark { background:var(--critical-600); }
+  .feed .ok .mark { background:var(--ok-600); }
+  .feed .x { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card h2 .live-stamp { margin-left:8px; font-weight:400; }
 </style>
 </head>
 <body>
@@ -87,20 +97,28 @@
     <div class="eyebrow">Daily Operations</div>
     <div class="home-head">
       <h1>今日作業</h1>
-      <span class="today" id="today"></span>
+      <span class="today"><span id="today"></span>　<span id="homeStamp"></span></span>
     </div>
     <p class="lede">填報自主檢查與協議巡視；缺失、監視器初判與現場狀況都從這裡進入。</p>
   </div>
 
   <div class="home-top">
   <!-- 今日概況：點數字直接到對應清單（帶篩選） -->
-  <div class="grid kpis home" id="mini"></div>
+  <div class="grid kpis home" id="mini">
+    <div class="panel kpi"><span class="skel big"></span><span class="skel w60"></span></div>
+    <div class="panel kpi"><span class="skel big"></span><span class="skel w60"></span></div>
+    <div class="panel kpi"><span class="skel big"></span><span class="skel w60"></span></div>
+  </div>
 
   <!-- 待處理：需要有人動手的事排在入口前面。監視器只有地端、待簽核只有雲端 -->
   <div class="todo">
     <div class="card hidden" id="ccCard">
       <h2>監視器待查核 <span class="muted" id="ccCount" style="font-size:var(--fs-sm)"></span></h2>
       <div class="cc-mini" id="ccMini"></div>
+    </div>
+    <div class="card hidden" id="feedCard">
+      <h2>今日動態 <span id="feedStamp"></span></h2>
+      <div class="feed scroll-fade" id="feed"><span class="skel w80"></span><span class="skel w60"></span><span class="skel w80"></span></div>
     </div>
     <div class="card hidden" id="pendingCard">
       <h2>待簽核</h2>
@@ -157,8 +175,8 @@
   <div class="card ana hidden" id="anaCard">
     <h2>缺失分析 <span class="muted" style="font-size:var(--fs-sm)">近 30 日</span></h2>
     <div class="ana-cols">
-      <div><h3>災害類別分布</h3><div class="bars" id="anaHazard"></div></div>
-      <div><h3>廠商缺失排行</h3><div class="bars" id="anaVendor"></div></div>
+      <div><h3>災害類別分布</h3><div class="rank" id="anaHazard"></div></div>
+      <div><h3>廠商缺失排行</h3><div class="rank" id="anaVendor"></div></div>
       <div><h3>近 14 日缺失趨勢</h3><div class="spark" id="anaTrend"></div><div class="spark-labels" id="anaTrendLabels"></div></div>
     </div>
   </div>
@@ -176,12 +194,58 @@
 <script>
 let me = null;
 
+/** 排行條（參考 arena.ai）：名稱寫在條裡、條長＝件數，第一名顏色較深；畫好後條長從 0 伸到實際值 */
 function bars(id, rows) {
+  const el = document.getElementById(id);
   const max = Math.max(1, ...rows.map(r => r.count));
-  document.getElementById(id).innerHTML = rows.length ? rows.slice(0, 6).map(r => `
-    <div class="r"><span class="lbl" title="${esc(r.label)}">${esc(r.label)}</span>
-      <span class="track"><i style="width:${r.count / max * 100}%"></i></span><span class="v">${r.count}</span></div>`).join('')
-    : '<p class="muted" style="margin:0">尚無資料</p>';
+  if (!rows.length) { el.innerHTML = '<p class="muted" style="margin:0">尚無資料</p>'; return; }
+  el.innerHTML = rows.slice(0, 6).map((r, i) => `
+    <div class="rank-row" title="${esc(r.label)}：${r.count} 件">
+      <span class="rank-bar" data-w="${(r.count / max * 100).toFixed(1)}%"><span class="no">${i + 1}</span><span class="lbl">${esc(r.label)}</span></span>
+      <span class="v">${r.count}</span></div>`).join('');
+  requestAnimationFrame(() => requestAnimationFrame(() =>
+    el.querySelectorAll('.rank-bar').forEach(b => b.style.setProperty('--w', b.dataset.w))));
+}
+
+/** 今日概況數字：第一次建好卡片，之後每分鐘更新時只讓數字滾動、副標換字 */
+function renderKpis(kpis) {
+  const box = document.getElementById('mini');
+  const sig = kpis.map(k => k[2]).join('|');
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.innerHTML = kpis.map(() => `<a><div class="panel kpi"><div class="n"></div><div class="l"></div>
+      <div class="sub"></div></div></a>`).join('');
+  }
+  [...box.children].forEach((a, i) => {
+    const [c, n, l, sub, href] = kpis[i];
+    a.href = href;
+    a.firstElementChild.className = `panel kpi ${c}`;
+    rollNumber(a.querySelector('.n'), n);
+    a.querySelector('.l').textContent = l;
+    const s = a.querySelector('.sub');
+    s.textContent = sub; s.title = sub;
+  });
+}
+
+/** 今日動態（只有地端）：新進的列淡入；同一筆不重畫 */
+let feedSeen = null;
+async function loadFeed(brand) {
+  let d;
+  try { d = await API.get('/api/today-feed'); } catch (e) { return; }
+  show('feedCard', true);
+  const box = document.getElementById('feed');
+  const key = x => x.at + x.kind + x.text;
+  const first = feedSeen === null;
+  const seen = feedSeen || new Set();
+  box.innerHTML = d.items.length ? d.items.map(x => {
+    const href = (x.href || '').startsWith('/static/records.html') && brand.records_page === false ? '' : x.href;
+    const cls = `${x.tone}${!first && !seen.has(key(x)) ? ' fade-in' : ''}`;
+    return `<a class="${cls}" ${href ? `href="${esc(href)}"` : ''} title="${esc(x.text)}">
+      <span class="t">${esc(x.time)}</span><span class="mark"></span><span class="x">${esc(x.text)}</span></a>`;
+  }).join('') + (d.total > d.items.length ? `<p class="muted" style="margin:6px 4px 0">另有 ${d.total - d.items.length} 筆較早的動態</p>` : '')
+    : '<p class="muted" style="margin:0">今天還沒有新的缺失、判讀或表單。</p>';
+  feedSeen = new Set(d.items.map(key));
+  liveStamp(document.getElementById('feedStamp'));
 }
 
 (async () => {
@@ -225,8 +289,22 @@ function bars(id, rows) {
   ]);
   if (brand.analytics) loadAnalytics();           // 缺失分析只有地端有
   if (brand.sign_flow !== false) loadSignPending(); // 簽核只在雲端；地端不打必定 404 的請求
+  if (brand.analytics) loadFeed(brand);           // 今日動態只有地端有
 
-  // 今日概況：缺失三個數字（兩側都有）＋監視器待查核（只有地端）
+  await refreshOverview(brand);
+  // 首頁常開著當工作台：每分鐘更新一次數字與今日動態，數字變了會滾動、動態新的一列淡入
+  setInterval(() => {
+    if (document.hidden) return;
+    refreshOverview(brand).catch(() => {});
+    if (brand.analytics) loadFeed(brand);
+  }, 60000);
+
+  const [insp, coord] = await recent;
+  renderRecent(insp, coord, brand);
+})();
+
+/** 今日概況：缺失三個數字（兩側都有）＋監視器待查核（只有地端） */
+async function refreshOverview(brand) {
   const [d, cc] = await Promise.all([
     API.get('/api/findings/summary'),
     brand.cctv_hazards ? API.get('/api/cctv-hazards/checks').catch(e => ({ error: e.message }))
@@ -244,15 +322,21 @@ function bars(id, rows) {
     kpis.push([cc.pending.length ? 'warn' : 'ok', cc.pending.length, '監視器待查核',
                top ? `${top.label || top.camera}・${top.category}` : '目前沒有', '/static/findings.html#cc']);
   }
-  document.getElementById('mini').innerHTML = kpis.map(([c, n, l, sub, href]) => `
-    <a href="${href}"><div class="panel kpi ${c}"><div class="n">${n}</div><div class="l">${l}</div>
-      <div class="sub" title="${esc(sub)}">${esc(sub)}</div></div></a>`).join('');
+  renderKpis(kpis);
+  liveStamp(document.getElementById('homeStamp'));
 
   if (cc && !cc.error) {
     show('ccCard', true);
     document.getElementById('ccCount').textContent = cc.pending.length ? `${cc.pending.length} 項` : '';
+    // 每分鐘更新：清單沒變就不重畫（否則縮圖每分鐘重載、閃一下）
+    const mini = document.getElementById('ccMini');
+    const sig = cc.pending.map(x => x.id).join(',') || 'none';
+    if (mini.dataset.sig === sig) return;
+    const first = mini.dataset.sig === undefined;
+    mini.dataset.sig = sig;
+    if (!first && !motionOff()) mini.classList.remove('fade-in'), void mini.offsetWidth, mini.classList.add('fade-in');
     // 縮圖只顯示 120px：要 320 寬的小圖（約 15KB），不要 1600 寬的大圖（約 400KB）
-    document.getElementById('ccMini').innerHTML = cc.pending.length ? cc.pending.slice(0, 4).map(x => `
+    mini.innerHTML = cc.pending.length ? cc.pending.slice(0, 4).map(x => `
       <a href="/static/findings.html#cc-${x.id}" title="到缺失清單查核這一項">
         <img src="/api/cctv-hazards/annotated/${x.snapshot_id}?f=${x.id}&w=320" alt="" loading="lazy" width="320" height="180">
         <div><p><span class="sev s${x.severity}">${esc(x.severity_label)}</span><b>${esc(x.category)}</b></p>
@@ -261,10 +345,7 @@ function bars(id, rows) {
       </a>`).join('') + (cc.pending.length > 4 ? `<p class="muted" style="margin:0">另有 ${cc.pending.length - 4} 項</p>` : '')
       : '<p class="muted" style="margin:0">目前沒有待查核的監視器初判項目。</p>';
   }
-
-  const [insp, coord] = await recent;
-  renderRecent(insp, coord, brand);
-})();
+}
 
 function show(id, on) { document.getElementById(id).classList.toggle('hidden', !on); }
 

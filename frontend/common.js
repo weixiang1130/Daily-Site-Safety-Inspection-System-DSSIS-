@@ -122,6 +122,96 @@ function today() {
   return localDate(new Date());
 }
 
+// ---------------------------------------------------------------------------
+// 動態小工具（樣式在 brand.css「動態元件」）。原則：只在資料變化時動，「減少動態效果」開啟時直接換。
+// 名稱刻意不叫 reduceMotion：site-board.js 自己有一個同名常數，這支先載入會撞名
+// ---------------------------------------------------------------------------
+const motionOff = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+/** 數字逐位滾動：第一次直接顯示，之後值變了，變動的那幾位往上／下捲到新數字。
+ *  非數字字元（千分位逗號、「—」）照原樣；完整數字放畫面上看不到的 .sr-only 給報讀軟體
+ *  （一般 div 上的 aria-label 報讀軟體不唸，每一格又都 aria-hidden，會整個讀不到）。 */
+function rollNumber(el, value) {
+  if (!el) return;
+  const s = String(value == null ? '—' : value);
+  const prev = el.dataset.roll;
+  if (prev === s) return;
+  el.dataset.roll = s;
+  el.classList.add('roll-num');
+  const shape = t => t.replace(/\d/g, '0');
+  const animate = prev !== undefined && !motionOff();
+  const digits = s.replace(/\D/g, '');
+  const rebuilt = prev === undefined || shape(prev) !== shape(s) || !el.querySelector('.roll-strip');
+  if (rebuilt) {
+    const strip = '<span class="roll" aria-hidden="true"><span class="roll-strip">'
+      + '0123456789'.split('').map(d => `<span>${d}</span>`).join('') + '</span></span>';
+    el.innerHTML = `<span class="sr-only">${esc(s)}</span>`
+      + [...s].map(c => /\d/.test(c) ? strip : `<span aria-hidden="true">${esc(c)}</span>`).join('');
+    // 位數變了（9→10）也要有動畫：先全部停在 0，下一格再捲到目標
+    el.querySelectorAll('.roll-strip').forEach((st, i) => {
+      st.style.transition = 'none';
+      st.style.transform = `translateY(${animate ? 0 : -digits[i]}em)`;
+    });
+    if (!animate) return;
+    void el.offsetWidth;
+  }
+  el.querySelector('.sr-only').textContent = s;
+  el.querySelectorAll('.roll-strip').forEach((st, i) => {
+    st.style.transition = animate ? '' : 'none';
+    st.style.transform = `translateY(${-digits[i]}em)`;
+  });
+}
+
+/** 「● 更新 10:32」：每次呼叫圓點亮一下，看得出資料剛更新過（不常駐閃爍） */
+function liveStamp(el, when, label = '更新') {
+  if (!el) return;
+  const t = when ? new Date(when) : new Date();
+  const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+  el.classList.add('live-stamp');
+  el.innerHTML = `<span class="pulse-dot${motionOff() ? '' : ' beat'}" aria-hidden="true"></span>${esc(label)} ${hm}`;
+}
+
+/** 輪播進度：n 則、目前第 idx 則（0 起），這一格在 ms 內填滿。超過 8 則改成一條進度＋「3／12」 */
+function progressTicks(el, n, idx, ms) {
+  if (!el) return;
+  if (!n || n <= 1) { el.innerHTML = ''; el.hidden = true; return; }
+  el.hidden = false;
+  el.classList.add('ticks');
+  el.classList.toggle('one', n > 8);
+  el.style.setProperty('--tick-ms', `${ms}ms`);
+  const cells = n > 8 ? '<i aria-hidden="true" class="now"></i>'
+    : Array.from({ length: n }, (_, i) => `<i aria-hidden="true" class="${i < idx ? 'done' : i === idx ? 'now' : ''}"></i>`).join('');
+  el.innerHTML = cells + `<span class="ticks-n">${idx + 1}／${n}<span class="sr-only"> 則</span></span>`;
+}
+
+/** 篩選列捲動時固定在上方；黏住後下緣加一條線 */
+function stickyBar(el, minWidth = 900) {
+  if (!el || !window.IntersectionObserver || !window.matchMedia) return;
+  // 只在寬螢幕固定：手機上篩選欄位直排、加上版頭會占掉大半畫面，清單反而看不到（工地手機也用這頁）
+  const wide = matchMedia(`(min-width: ${minWidth}px)`);
+  const tb = document.querySelector('.topbar');
+  const probe = document.createElement('div');
+  probe.style.cssText = 'height:1px;margin-bottom:-1px';
+  el.before(probe);
+  let io = null;
+  const apply = () => {
+    if (io) { io.disconnect(); io = null; }
+    el.classList.remove('stuck');
+    if (!wide.matches) { el.classList.remove('sticky-bar'); el.style.top = ''; return; }
+    // 版頭（.topbar）本身也固定在上方：篩選列停在它下面。版頭高度會隨寬度換行改變，所以每次重量
+    const top = tb && getComputedStyle(tb).position === 'sticky' ? tb.offsetHeight : 0;
+    el.classList.add('sticky-bar');
+    el.style.top = `${top}px`;
+    io = new IntersectionObserver(([e]) => el.classList.toggle('stuck', !e.isIntersecting && e.boundingClientRect.top < top + 1),
+                                  { rootMargin: `-${top}px 0px 0px 0px` });
+    io.observe(probe);
+  };
+  apply();
+  let t = 0;
+  window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(apply, 150); });
+  if (wide.addEventListener) wide.addEventListener('change', apply);
+}
+
 /** 本機日期 YYYY-MM-DD。toISOString 是 UTC：台灣早上八點前會差一天。 */
 function localDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

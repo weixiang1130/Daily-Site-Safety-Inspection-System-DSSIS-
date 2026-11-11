@@ -59,29 +59,29 @@
 <section class="cycle-strip" aria-label="安全作業循環" title="安全作業循環：時段由工地於看板管理調整">
   <div class="now-card" id="nowCard">
     <span class="now-label">現在</span>
-    <strong id="currentTask">尚未設定時程</strong>
+    <strong id="currentTask"><span class="skel w40" style="width:6em;display:inline-block"></span></strong>
     <span class="now-meta"><span id="nowRemain"></span><span id="nowSpan"></span></span>
     <div class="now-progress"><i id="nowBar"></i></div>
   </div>
-  <div class="next-box"><p class="next-line" id="nextTask">請由工地設定每日安全作業循環</p><ul class="later" id="laterList"></ul></div>
+  <div class="next-box"><p class="next-line" id="nextTask"><span class="skel" style="width:12em"></span></p><ul class="later" id="laterList"></ul></div>
   <div class="timeline" id="timeline"></div>
   <small id="cycleRange" hidden></small>
 </section>
 <main class="board-grid">
   <section class="board-panel hazards" style="--i:0">
     <header class="card-head"><span class="ico warn" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5 21.5 20h-19z"/><path d="M12 10v4.5M12 17.2v.1"/></svg></span><h2 title="依本日出工回報與列控表工項自動對應，提示用；實際管制依各作業自主檢查表與作業許可">今日作業危害</h2><small id="hzPage"></small></header>
-    <div class="card-body"><div class="hz-chips" id="hzChips" role="tablist" aria-label="今日危害分類" hidden></div><div class="hz-list" id="hazardList"><p class="empty">今日出工回報尚無可對應的作業危害</p></div></div>
+    <div class="card-body"><div class="hz-chips" id="hzChips" role="tablist" aria-label="今日危害分類" hidden></div><div class="hz-list" id="hazardList"><span class="skel w60"></span><span class="skel w80"></span><span class="skel w80"></span><span class="skel w60"></span></div></div>
   </section>
   <section class="board-panel env" style="--i:1">
     <header class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 14.5V5a2 2 0 1 1 4 0v9.5a4 4 0 1 1-4 0z"/><path d="M12 9v7"/></svg></span><h2>環境監測與法定作為</h2><small id="envUpdated"></small></header>
     <div class="card-body">
-      <div class="env-actions" id="envActions"></div>
+      <div class="env-actions" id="envActions"><span class="skel w80"></span><span class="skel w60"></span><span class="skel w80"></span></div>
     </div>
   </section>
   <!-- 監視器初判（地端）：待現場查核的疑似危害輪播；沒有待查核時輪播各畫面最新判讀。
        雲端或未設定隨機截圖時整格隱藏，危害與環境各撐 3 欄 -->
   <section class="board-panel cctv" id="cctvPanel" style="--i:2" hidden>
-    <header class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="1"/><path d="M16 10.5 21 8v8l-5-2.5"/></svg></span><h2 id="cctvTitle" title="監視器截圖自動判讀的初判結果，不是缺失；請到現場確認後於缺失清單開立或排除">監視器初判</h2><span class="cctv-mode" role="group" aria-label="監視器格顯示"><button type="button" data-mode="alerts" aria-pressed="true">待查核</button><button type="button" data-mode="live" aria-pressed="false">即時</button></span><small id="cctvMeta"></small></header>
+    <header class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="1"/><path d="M16 10.5 21 8v8l-5-2.5"/></svg></span><h2 id="cctvTitle" title="監視器截圖自動判讀的初判結果，不是缺失；請到現場確認後於缺失清單開立或排除">監視器初判</h2><span class="cctv-mode" role="group" aria-label="監視器格顯示"><button type="button" data-mode="alerts" aria-pressed="true">待查核</button><button type="button" data-mode="live" aria-pressed="false">即時</button></span><small id="cctvMeta"></small><span id="cctvTicks" hidden></span></header>
     <div class="cctv-stage"><img id="cctvImg" alt="監視器判讀截圖"><p class="cctv-alert" id="cctvAlert" role="status" hidden></p><p class="cctv-msg" id="cctvMsg" hidden></p></div>
     <p class="cctv-cap" id="cctvCap"></p>
   </section>
@@ -102,11 +102,11 @@
   </section>
   <section class="board-panel findings" style="--i:4">
     <header class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 4h6l1 2h3v15H5V6h3z"/><path d="M9 12h6M9 16h4"/></svg></span><h2 title="缺失統計不等同災害紀錄">缺失改善提醒</h2></header>
-    <div class="card-body"><div class="stat-tiles" id="stats"><p class="empty">尚無統計資料</p></div></div>
+    <div class="card-body"><div class="stat-tiles" id="stats"><span class="skel block"></span></div></div>
   </section>
   <section class="board-panel contacts" style="--i:5">
     <header class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6.6 3.5h3l1.4 4-2 1.3a11 11 0 0 0 6.2 6.2l1.3-2 4 1.4v3a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2z"/></svg></span><h2>緊急連絡人</h2><small id="contactPage"></small></header>
-    <div class="card-body"><div class="contact-list" id="contacts"></div></div>
+    <div class="card-body"><div class="contact-list" id="contacts"><span class="skel w80"></span><span class="skel w60"></span><span class="skel w80"></span></div></div>
   </section>
 </main>
 <!-- 安全佈告跑馬燈（危險級環境警示、工地公告、職安新知）：內容變了才重建，

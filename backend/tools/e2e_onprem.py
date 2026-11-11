@@ -1223,11 +1223,24 @@ def s16_cctv_review():
         pass
 
 
+def s17_today_feed():
+    """首頁「今日動態」：今天的事依時間新到舊、欄位齊全、要登入；前面各節今天開／結的缺失要在裡面。"""
+    r = raw_call("GET", "/api/today-feed", sess=ADMIN)
+    items = lambda: r.data["items"]  # noqa: E731
+    ok("今日動態：今天、依時間新到舊、欄位齊全",
+       lambda: r.status == 200 and r.data["date"] == tpe_today().isoformat()
+       and [x["at"] for x in items()] == sorted((x["at"] for x in items()), reverse=True)
+       and all({"time", "kind", "tone", "text"} <= set(x) for x in items()), lambda: (r.status, r.data))
+    ok("今日動態：前面測試今天開立／結案的缺失在列",
+       lambda: any(x["kind"] in ("open", "fixed", "verified") for x in items()), lambda: r.data)
+    ok("今日動態：未登入 401", lambda: anon("GET", "/api/today-feed").status == 401)
+
+
 SECTIONS = [s01_login, s02_worklog_push, s03_coordination_signing, s04_inspection_void, s05_legacy_flow,
             s06_learning, s07_worklog_day, s08_edit_coordination, s09_closed_finding_edit, s10_pipeline_audit,
             s11_multi_photo, s12a_pdf_per_revision, s12b_revision_guard, s12c_void_rules, s12d_dispositions,
             s12e_finish_failure, s12f_export_cursor, s12g_query_and_cache, s12h_completed_docs, s12i_misc,
-            s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review]
+            s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review, s17_today_feed]
 
 
 def summary(note=""):

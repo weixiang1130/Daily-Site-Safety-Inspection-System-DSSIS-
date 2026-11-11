@@ -109,6 +109,7 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
                 user = None
         who, role = _who(user, path)
         client = request.client.host if request.client else "?"
+        client = client[7:] if client.startswith("::ffff:") else client   # 雙堆疊監聽時 IPv4 長這樣
         write([time.strftime("%Y-%m-%d %H:%M:%S"), client, who, role,
                f"{request.method} {path}", response.status_code, refs])
         return response

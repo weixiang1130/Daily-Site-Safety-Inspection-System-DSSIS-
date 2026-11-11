@@ -330,7 +330,12 @@ _lock = threading.Lock()
 
 
 class WinAuthError(Exception):
-    pass
+    """persistent=True：這台電腦／這個網址再試也一樣（Windows 驗證被拒、驗證目標不符），登入頁會記住、
+    之後直接顯示帳密登入；False：這一次的狀況（握手中斷、同時登入太多），下次開頁照常再試自動登入。"""
+
+    def __init__(self, msg: str, persistent: bool = False):
+        super().__init__(msg)
+        self.persistent = persistent
 
 
 def _bindings() -> bytes:
@@ -395,7 +400,7 @@ def step(conn_key, header: str, tls: bool = False):
         sc.close()
         with _lock:
             _pending.pop(conn_key, None)
-        raise WinAuthError(f"Windows 驗證失敗（{e}）")
+        raise WinAuthError(f"Windows 驗證失敗（{e}）", persistent=True)
 
     if kind == 1:
         return "challenge", "NTLM " + base64.b64encode(out).decode()
@@ -406,7 +411,7 @@ def step(conn_key, header: str, tls: bool = False):
         if not target_ok(target):
             # 被轉送（中繼）的驗證，目標會是 cifs/攻擊者、HTTP/攻擊者；沒寫目標的也不收
             print(f"[auth] Windows 自動登入拒絕：驗證目標 {target or '（未提供）'} 不是本機")
-            raise WinAuthError("驗證目標不是這台主機，已拒絕。請直接開本系統的網址登入")
+            raise WinAuthError("驗證目標不是這台主機，已拒絕。請直接開本系統的網址登入", persistent=True)
         return "done", sc.user_name()
     finally:
         sc.close()

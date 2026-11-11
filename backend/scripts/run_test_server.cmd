@@ -32,4 +32,7 @@ rem Needs an inbound firewall rule for this port (Private/Domain) - ask before a
 rem Demo accounts and fake tokens are exposed on the LAN while it runs; stop it after testing.
 set BIND=127.0.0.1
 if /i "%2"=="lan" set BIND=0.0.0.0
-python -m uvicorn app.main:app --host %BIND% --port %1
+rem Start through app.serve (same as production: dual-stack sockets), so e2e also covers it
+set HOST=%BIND%
+set PORT=%1
+python -m app.serve

@@ -63,12 +63,53 @@
     const next = qs.get('next');
     const win = '/api/login/windows' +
       (next && next.startsWith('/static/') ? '?next=' + encodeURIComponent(next) : '');
+    const hint = document.getElementById('authHint');
     // 管理員不開放自動登入（防中繼的縱深防禦），被導回來時說明原因
     if (qs.has('admin')) {
-      document.getElementById('authHint').textContent = '管理員帳號請輸入公司帳號與密碼登入（不開放自動登入）。';
+      hint.textContent = '管理員帳號請輸入公司帳號與密碼登入（不開放自動登入）。';
+    }
+    // 自動登入沒成功時伺服器直接帶來這頁（不再多一頁「無法自動登入」要人點），原因寫在這裡
+    const SKIP_KEY = 'winAuthFailUntil';
+    const retryLink = () => {           // 「再試一次自動登入」：清掉記住的失敗，重新走一次
+      const a = document.createElement('a');
+      a.href = '#'; a.textContent = '再試一次自動登入';
+      a.onclick = e => {
+        e.preventDefault();
+        try { localStorage.removeItem(SKIP_KEY); } catch (_) {}
+        sessionStorage.setItem('winAuthTried', '1');
+        location.replace(win);
+      };
+      return a;
+    };
+    let skip = false;
+    try { skip = Number(localStorage.getItem(SKIP_KEY) || 0) > Date.now(); } catch (_) {}
+    if (qs.get('note') === 'nowin') {
+      hint.textContent = '瀏覽器沒有自動提供 Windows 帳號（不是公司電腦，或網址不是主機名稱），請輸入公司帳號密碼。';
+    } else if (qs.has('note')) {
+      const n = (await fetch('/api/login/note', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({}))).note;
+      if (n && n.kind === 'account') {
+        // 帳號本身被擋（未開通、離職、沒有角色、ERP 連不上）：打密碼也一樣，講清楚、給查修入口
+        hint.textContent = n.msg + '（改用密碼登入也會得到同樣結果）　';
+        hint.style.color = 'var(--critical-600)';
+        const a = document.createElement('a');
+        a.href = '/api/whoami/windows'; a.textContent = '看卡在哪一段';
+        hint.appendChild(a);
+      } else if (n && n.kind === 'win') {
+        hint.textContent = `這台電腦無法自動登入（${n.msg}），請輸入公司帳號密碼。　`;
+        hint.appendChild(retryLink());
+        // 記住 8 小時：這台電腦的 Windows 驗證被拒或網址不符，再試也一樣，之後開頁就不再先繞一圈。
+        // 只記這種；握手中斷這類一次性的（kind=retry）下次照常試
+        try { localStorage.setItem(SKIP_KEY, String(Date.now() + 8 * 3600e3)); } catch (_) {}
+      } else if (n) {
+        hint.textContent = `這次自動登入沒成功（${n.msg}），可輸入公司帳號密碼，或　`;
+        hint.appendChild(retryLink());
+      }
+    } else if (skip && !qs.has('admin')) {
+      hint.textContent = '這台電腦先前自動登入不通，已直接顯示帳號密碼登入。　';
+      hint.appendChild(retryLink());
     }
     // 每個分頁只自動試一次：登出後回到這頁不會又被自動登入（要自動登入就另開分頁），失敗也不會繞圈
-    if (!qs.has('manual') && !sessionStorage.getItem('winAuthTried')) {
+    if (!skip && !qs.has('manual') && !sessionStorage.getItem('winAuthTried')) {
       sessionStorage.setItem('winAuthTried', '1');
       location.replace(win);
     }

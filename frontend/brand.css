@@ -186,9 +186,89 @@ a:hover { text-decoration: underline; }
   z-index: 0;
 }
 
+/* ===========================================================================
+   動態元件（2026-11-11，參考 arena.ai 排行頁）：只在資料變化時動、時間短、不彈跳；
+   牆面螢幕整天開著，不放一直在動的裝飾。JS 在 common.js（rollNumber、liveStamp、progressTicks…）
+   =========================================================================== */
+
+/* 載入中骨架：資料回來前先佔好位置，不顯示「尚無資料」這類會被誤會的字 */
+.skel {
+  display: block; height: 1em; border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, var(--bg-sunken) 25%, color-mix(in srgb, var(--bg-sunken) 45%, #fff) 50%, var(--bg-sunken) 75%);
+  background-size: 300% 100%;
+  animation: skel-shine 1.6s ease-in-out infinite;
+}
+.skel + .skel { margin-top: .6em; }
+.skel.w40 { width: 40%; } .skel.w60 { width: 60%; } .skel.w80 { width: 80%; }
+.skel.big { height: 2.2em; width: 3.5em; }
+.skel.block { height: 4.5em; }
+@keyframes skel-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+/* 只給報讀軟體的文字（畫面上不顯示）。滾動數字的每一格都 aria-hidden，完整數字放這裡 */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+           clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* 數字逐位滾動：每一位一格 1em 高的窗，數字條上下捲（值變了才捲） */
+.roll { display: inline-block; height: 1em; line-height: 1; overflow: hidden; vertical-align: top; }
+.roll-strip { display: flex; flex-direction: column; transition: transform 650ms cubic-bezier(.2, .8, .2, 1); }
+.roll-strip > span { height: 1em; line-height: 1; }
+.roll-num { display: inline-flex; font-variant-numeric: tabular-nums; }
+
+/* 即時更新標記：小圓點在每次更新時亮一下（不常駐閃爍）＋「更新 10:32」 */
+.live-stamp { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs);
+              color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok-600); flex: none; }
+.pulse-dot.beat { animation: dot-beat 1.2s ease-out 1; }
+@keyframes dot-beat {
+  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok-600) 55%, transparent); }
+  100% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--ok-600) 0%, transparent); }
+}
+
+/* 輪播進度：一格一則，正在播的那格在輪播間隔內填滿（看得出還有幾則、多久換） */
+.ticks { display: inline-flex; align-items: center; gap: 4px; --tick-on: var(--slate-600); }
+.ticks i { width: 18px; height: 3px; border-radius: 2px; background: var(--border); position: relative; overflow: hidden; }
+.ticks i.done { background: var(--tick-on); }
+.ticks i.now::after { content: ""; position: absolute; inset: 0; background: var(--tick-on);
+                      transform-origin: left; animation: tick-fill var(--tick-ms, 10s) linear forwards; }
+.ticks.one i { width: 64px; }
+.ticks .ticks-n { margin-left: 4px; white-space: nowrap; font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+@keyframes tick-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* 排行條：名稱寫在條裡（不必對照圖例），條長＝數值；變化時條長平順伸縮 */
+.rank { display: flex; flex-direction: column; gap: 4px; }
+.rank-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.5em; gap: 8px; align-items: center; font-size: var(--fs-sm); }
+.rank-bar { position: relative; display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px;
+            border-radius: var(--radius-sm); background: var(--bg-sunken); overflow: hidden; }
+.rank-bar::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--w, 0%);
+                    background: color-mix(in srgb, var(--slate-600) 22%, transparent);
+                    transition: width 500ms cubic-bezier(.2, .8, .2, 1); }
+.rank-row:first-child .rank-bar::before { background: color-mix(in srgb, var(--slate-600) 34%, transparent); }
+.rank-bar > * { position: relative; }
+.rank-bar .no { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-muted); min-width: 1.2em; }
+.rank-bar .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rank-row .v { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+/* 卡片內可捲的清單：底部漸隱提示還有內容；捲到底時漸隱收起（瀏覽器支援捲動驅動動畫時） */
+@property --fade { syntax: "<length>"; inherits: false; initial-value: 28px; }
+.scroll-fade { overflow-y: auto; --fade: 28px;
+               mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); }
+@supports (animation-timeline: scroll()) {
+  .scroll-fade { animation: fade-retract linear both; animation-timeline: scroll(self); }
+  @keyframes fade-retract { 0%, 90% { --fade: 28px; } 100% { --fade: 0px; } }
+}
+
+/* 新進的一列：淡入 */
+.fade-in { animation: fade-in-row 300ms ease-out both; }
+@keyframes fade-in-row { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+/* 捲動時固定在上方的篩選列；黏住後下緣加一條線，看得出內容在它底下捲 */
+.sticky-bar { position: sticky; top: 0; z-index: 20; background: var(--bg-canvas); }
+.sticky-bar.stuck { box-shadow: 0 1px 0 var(--border); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .01ms !important;
     transition-duration: .01ms !important;
   }
+  .skel { animation: none; }
 }

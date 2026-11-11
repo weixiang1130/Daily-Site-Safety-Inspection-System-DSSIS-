@@ -35,20 +35,23 @@ function swapHtml(el, html) {
 }
 
 /** 滾動數字：逐字一格，變了的那一位舊字往上滑出、新字從下滑入；沒變的不動。
- *  完整數字放 aria-label，讀螢幕的人聽到的是整個數字而不是一格一格。 */
+ *  完整數字放畫面上看不到的 .sr-only，讀螢幕的人聽到的是整個數字而不是一格一格
+ *  （<b> 這類一般元素上的 aria-label 報讀軟體不唸）。 */
 function rollText(el, text) {
   text = String(text);
   if (el._roll === text) return;
   const prev = el._roll;
   el._roll = text;
-  el.setAttribute('aria-label', text);
   const chars = [...text];
   if (prev === undefined || [...prev].length !== chars.length || reduceMotion()) {
-    el.innerHTML = chars.map(c => `<span class="rd" aria-hidden="true"><i>${esc(c)}</i></span>`).join('');
+    el.innerHTML = `<span class="sr-only">${esc(text)}</span>`
+      + chars.map(c => `<span class="rd" aria-hidden="true"><i>${esc(c)}</i></span>`).join('');
     return;
   }
+  const sr = el.querySelector('.sr-only');
+  if (sr) sr.textContent = text;
   const old = [...prev];
-  [...el.children].forEach((cell, k) => {
+  [...el.querySelectorAll(':scope > .rd')].forEach((cell, k) => {
     if (old[k] === chars[k]) return;
     cell.innerHTML = `<i class="rd-out">${esc(old[k])}</i><i>${esc(chars[k])}</i>`;
     const [out, inn] = cell.children;
@@ -170,7 +173,13 @@ let WALL = false, WALL_KEY = '', POLL = POLL_MS;
 // 沒有這項功能（雲端、未設定隨機截圖）時整格隱藏，危害與環境各撐 3 欄。
 // ---------------------------------------------------------------------------
 const CCTV_MS = 15000;
-let cctvIdx = 0, cctvKey = '';
+let cctvIdx = 0, cctvKey = '', cctvTimer = 0;
+/** 輪播計時：每次真的換畫面（含清單變了從頭輪、切換「待查核／即時」）就重新排下一張，
+ *  進度格與實際換張用同一個起點，不會畫面已經換了、進度格才填一半 */
+function cctvSchedule() {
+  clearTimeout(cctvTimer);
+  cctvTimer = setTimeout(() => { cctvIdx++; renderCctv(); }, CCTV_MS);
+}
 function initCctv(brand) {
   const panel = document.getElementById('cctvPanel');
   if (!panel) return;
@@ -188,7 +197,6 @@ function initCctv(brand) {
     renderCctv();
   }));
   renderCctv();
-  setInterval(() => { cctvIdx++; renderCctv(); }, CCTV_MS);
 }
 
 const cctvMode = () => CCTV_MODE || (DATA && DATA.board && DATA.board.cctv_mode) || 'alerts';
@@ -217,6 +225,7 @@ function renderCctv(onlyIfChanged) {
   if (onlyIfChanged && key === cctvKey) return;
   if (key !== cctvKey) { cctvKey = key; cctvIdx = 0; }   // 清單變了（處理掉一項、新判讀進來）從頭輪
   if (!list.length) {
+    progressTicks(document.getElementById('cctvTicks'), 0);
     bar.hidden = true; cap.textContent = ''; img.removeAttribute('src');
     msg.textContent = '今日尚無監視器截圖'; msg.hidden = false; meta.textContent = '';
     return;
@@ -224,6 +233,8 @@ function renderCctv(onlyIfChanged) {
   const i = cctvIdx % list.length;
   const x = list[i];
   const pos = list.length > 1 ? `・${i + 1}／${list.length}` : '';
+  progressTicks(document.getElementById('cctvTicks'), list.length, i, CCTV_MS);
+  cctvSchedule();
   // 畫面寬約 600～900px，960 寬的圖就夠清楚（1600 寬約 400KB，960 寬約 120KB）
   const url = `/api/cctv-hazards/annotated/${x.snapshot_id}?${pending.length ? 'f=' + x.id + '&' : ''}sev=1&w=960`;
   const same = img.getAttribute('src') === url;      // 只有一項時不必每 15 秒重載同一張（也不閃）
@@ -276,6 +287,8 @@ function renderCctvLive(onlyIfChanged) {
   }
   const i = cctvIdx % cams.length;
   const c = cams[i];
+  progressTicks(document.getElementById('cctvTicks'), cams.length, i, CCTV_MS);
+  cctvSchedule();
   const next = new Image();
   next.onload = () => {
     img.src = next.src;
@@ -429,6 +442,8 @@ function durText(min) {
 // （取代原本的圓形錶盤——站在遠處要一眼看懂「現在做什麼、還剩多久」）
 // ---------------------------------------------------------------------------
 function renderCycle(now) {
+  // 資料還沒回來：保留載入骨架，不要先顯示「尚未設定時程」（第一次開要讀 1 秒左右，會被誤會成沒設定）
+  if (!DATA) return;
   const schedule = (DATA && DATA.board.config.schedule) || [];
   const rows = schedule.slice().sort((a, b) => minOf(a.start) - minOf(b.start));
   const { current, next } = scheduleAt(schedule, now);
@@ -747,7 +762,8 @@ function renderContacts() {
   const PER = contactPer;
   if (!rows.length) {
     swapHtml(body, '<p class="empty">尚未設定聯絡人，請由「看板管理」維護。</p>');
-    document.getElementById('contactPage').textContent = '';
+    progressTicks(document.getElementById('contactPage'), 0);
+    document.getElementById('contactPage')._tick = '';
     return;
   }
   const pages = Math.ceil(rows.length / PER);
@@ -756,8 +772,11 @@ function renderContacts() {
   swapHtml(body, rows.slice(pg * PER, pg * PER + PER).map(c => `<div class="contact">
     <span class="role">${esc(c.role)}</span>
     <div class="line"><span class="who">${esc(c.name)}</span><span class="tel">${esc(c.phone)}</span></div></div>`).join(''));
-  document.getElementById('contactPage').textContent =
-    pages > 1 ? `第 ${pg + 1}／${pages} 頁` : '';
+  // 換頁進度（參考 arena.ai 的輪播進度）：一格一頁，正在顯示的那格在換頁間隔內填滿。
+  // 只在頁碼變了才重畫，資料輪詢重畫內容時進度不會被打斷重來
+  const cp = document.getElementById('contactPage');
+  const tickSig = `${pg}/${pages}`;
+  if (cp._tick !== tickSig) { cp._tick = tickSig; progressTicks(cp, pages, pg, PAGE_MS); }
   // 牆面 overflow:hidden：放不下就少放一筆重畫（同出工表）；手機版卡片高度
   // 跟著內容長，不會溢出，也就不會縮
   const panel = body.closest('.board-panel');

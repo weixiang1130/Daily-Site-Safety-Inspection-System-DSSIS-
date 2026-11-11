@@ -78,6 +78,16 @@ def _ad_checks(danger: list[str], warn: list[str]) -> None:
             warn.append(f"主機加入的網域（{name}）與 AD_DOMAIN 不同：除非兩個網域有信任關係，否則公司帳號驗證不過")
 
 
+def _listen_text() -> str:
+    """與 app/serve.py listen_sockets 同一套：0.0.0.0＝IPv4＋IPv6 雙堆疊，127.0.0.1＝本機 IPv4＋::1。"""
+    host, port = _get("HOST") or "0.0.0.0", _get("PORT") or "8000"
+    if host in ("0.0.0.0", "::"):
+        return f"所有網卡 [::]:{port}（IPv4＋IPv6 雙堆疊；這台沒有 IPv6 時只聽 0.0.0.0）"
+    if host in ("127.0.0.1", "localhost"):
+        return f"只聽本機 127.0.0.1:{port}＋[::1]:{port}"
+    return f"{host}:{port}"
+
+
 def summary() -> list[str]:
     """啟動時印出的關鍵設定（不含密碼），讓資訊處可以逐項核對。"""
     from .db import MSSQL_DATABASE, MSSQL_SERVER, UPLOAD_DIR, IS_MSSQL, IS_SQLITE
@@ -90,7 +100,7 @@ def summary() -> list[str]:
         f"上傳資料夾 {UPLOAD_DIR}",
         f"備份 {_get('BACKUP_DIR') or (_get('DATA_DIR') and '<DATA_DIR>/backup') or '（未設，不備份）'}",
         f"登入 AUTH_MODE={_get('AUTH_MODE') or 'local'}；內網填報 FORMS_ONPREM={_get('FORMS_ONPREM') or '（未設＝關）'}",
-        f"監聽 {_get('HOST') or '0.0.0.0'}:{_get('PORT') or '8000'}；HTTPS {'有' if _get('TLS_CERT_FILE') else '無'}",
+        f"監聽 {_listen_text()}；HTTPS {'有' if _get('TLS_CERT_FILE') else '無'}",
     ]
 
 

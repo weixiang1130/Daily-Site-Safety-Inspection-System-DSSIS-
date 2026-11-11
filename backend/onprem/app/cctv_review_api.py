@@ -42,7 +42,7 @@ def _auth(request: Request) -> None:
         raise HTTPException(status_code=404, detail="Not Found")
     token = re.sub(r"^Bearer\s+", "", request.headers.get("authorization", ""), flags=re.I).strip()
     if not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
-        print(f"[cctv-review] 權杖驗證失敗（來源 {request.client.host if request.client else '?'}）", flush=True)
+        print(f"[cctv-review] 權杖驗證失敗（來源 {(request.client.host if request.client else '?').removeprefix('::ffff:')}）", flush=True)
         raise HTTPException(status_code=401, detail="判讀權杖驗證失敗")
 
 
