@@ -890,6 +890,100 @@ function tradeNames(raw) {
     .filter(n => n.length >= 2 && n.length <= 10 && !/\d|\*/.test(n)).join('、');
 }
 
+/* ---- 工種判斷（tradeClass）------------------------------------------------
+   LINE 回報的「工種」欄寫什麼都有：人員組成（工務2、電班11）、工項（模板、壓送）、
+   甚至空白只把工項寫在廠商名後面（某某模板）或施作項目裡（牆筋綁紮）。看板要的是
+   「今天這家做哪個工種」，所以由三種線索判斷，依可信度：
+     1. 工種欄的人員職稱（電班→水電、鋼筋工→鋼筋、起重班→鋼構）：照人數多寡排
+     2. 廠商名後面或工種欄寫的工項（某某模板、壓送）
+     3. 施作項目的關鍵字（逐段比對，取出現最多的一兩類）
+   都判斷不出來回空陣列，畫面退回原文。規則表由上往下比，先比到的算數：
+   「輕隔間配管」是水電、「預留筋放樣」是鋼筋，所以水電、鋼筋要排在輕隔間、測量前面。 */
+const TRADE_RULES = [
+  ['消防', /消防|撒水|灑水/],
+  ['水電', /水電|機電|配管|拉線|電管|風管|給排水|排水|臨時電|臨時水|顧管|BOX|弱電|照明|電纜|配線/],
+  ['安全設施', /安全平台|井平台|安全欄杆|欄杆|安全網|護欄|防墜|安衛|安全措施/],
+  ['鋼筋', /鋼筋|綁紮|[^鋼]筋|續接|鎖接|植筋/],
+  // 「3FL柱牆」「4F版」這種只寫位置的：水電（配管）、鋼筋（牆筋）已先比過，剩下的多是模板
+  ['模板', /模板|模扳|鋁模|拆模|封版|封板|底模|[樑梁柱牆版]模|組模|模組立|[樑梁]版|柱牆$|\dF?L?版$/],
+  ['混凝土', /澆置|澆築|灌漿|壓送|混凝土|無收縮|灌注|打設/],
+  ['鋼構', /鋼構|吊裝|電焊|電銲|剪力釘|植釘|鋼承|塔吊|螺栓|校正|鋪板|舖板|鋪版|舖版|擋板/],
+  ['鷹架', /鷹架|施工架|外架|搭架|改架|架設/],
+  ['輕隔間', /輕隔間|槽鐵/],
+  ['泥作', /泥作|粉光|崁縫|嵌縫|砌|打底|磁磚|貼磚|抹灰/],
+  ['防水', /防水|止水/],
+  ['防火披覆', /防火|鋼網/],
+  ['油漆', /油漆|批土|研磨|塗裝/],
+  ['門窗', /鋁窗|門窗|站窗/],
+  ['帷幕', /帷幕|預埋件/],
+  ['電梯', /電梯/],
+  ['連續壁', /連續壁|劣質打除/],
+  ['地盤改良', /地改|地盤改良/],
+  ['土方', /出土|開挖|篩土|整地|挖掘|內運|土方|破碎/],
+  ['測量放樣', /放樣|測量|觀測|標高|畫粉/],
+  ['環境整理', /整理|清潔|整頓|打掃/],
+];
+// 工種欄的人員職稱 → 工種。不在表上、也不在 TRADE_GENERIC 的職稱交給 TRADE_RULES 比
+const TRADE_ROLES = [
+  ['消防', /^消防/],
+  ['水電', /^(電班|電工班|電工|水班|水工班|水電|風管|弱電)/],
+  ['鋼筋', /鋼筋|鎖接工|綁紮/],
+  ['鋼構', /起重|塔吊|電焊|電銲|剪力釘|磨角|植釘|輪型起重機/],
+  ['土方', /^(司機|洗車|PC\d*|篩斗|水車|內運|十輪車|挖土)/],
+  ['模板', /^(模板|木工)/],
+  ['泥作', /^(泥作|泥水)/],
+];
+// 不代表工種的職稱（管理、安全、通用人力）：不拿來判斷，也不擋其他線索
+const TRADE_GENERIC = /^(工務|工程師|本籍工程師|製圖員|工安|監火員|監火工|本籍工|西工|點工|泰工|工人|勞工|小工)$|移工$/;
+// 只有這兩類時才顯示：放樣、整理常是別的工種順帶做的（放樣配管、預留筋放樣）
+const TRADE_WEAK = new Set(['測量放樣', '環境整理']);
+// 廠商名後面只寫班別（某某移工、某某點工）：沒有其他線索時算通用人力
+const TRADE_LABOR = /移工|點工|泰工/;
+
+function _tradeRule(text) {
+  for (const [name, re] of TRADE_RULES) if (re.test(text)) return name;
+  return null;
+}
+
+/** 一列出工回報 → {cats: ['水電', '消防'], by: 'role'|'work'|'tasks'|'labor'|null}。 */
+function tradeClass(vendor, tradeSummary, tasks) {
+  const c = reportVendor(vendor, tradeSummary);
+  // 1. 人員職稱（照人數加總）
+  const roleN = new Map();
+  const loose = [];                    // 不是職稱的寫法（模板、壓送、7LF梁版施作）
+  for (const part of String(c.trade ?? '').split(/[、，,；;+＋\n]/)) {
+    const p = part.trim();
+    if (!p) continue;
+    const m = /^(.*?)[\s*＊xX×]*(\d+)\s*[人名工]?$/.exec(p);
+    const name = (m ? m[1] : p).trim();
+    const n = m ? Number(m[2]) : 0;
+    if (!name || TRADE_GENERIC.test(name)) continue;
+    const hit = TRADE_ROLES.find(([, re]) => re.test(name));
+    if (hit) roleN.set(hit[0], (roleN.get(hit[0]) || 0) + Math.max(n, 1));
+    else loose.push(name);
+  }
+  if (roleN.size) {
+    return { cats: [...roleN].sort((a, b) => b[1] - a[1]).map(x => x[0]), by: 'role' };
+  }
+  // 2. 廠商名後面或工種欄寫的工項
+  const work = [c.work && c.work !== '未標示廠商' ? c.work : '', ...loose].filter(Boolean).join(' ');
+  const w = work && _tradeRule(work.replace(/移工|點工|泰工/g, ''));
+  if (w) return { cats: [w], by: 'work' };
+  // 3. 施作項目逐段比對，取出現最多的兩類（同次數照出現順序）
+  const count = new Map();
+  for (const seg of String(tasks ?? '').split(/[、，,；;\n]/)) {
+    const k = seg.trim() && _tradeRule(seg);
+    if (k) count.set(k, (count.get(k) || 0) + 1);
+  }
+  if ([...count.keys()].some(k => !TRADE_WEAK.has(k))) for (const k of TRADE_WEAK) count.delete(k);
+  if (count.size) {
+    return { cats: [...count].sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]), by: 'tasks' };
+  }
+  if (TRADE_LABOR.test(work) || TRADE_LABOR.test(String(vendor ?? ''))) return { cats: ['通用人力'], by: 'labor' };
+  return { cats: [], by: null };
+}
+/* ---- 工種判斷 end ---- */
+
 /** 這家廠商平常的人員（LINE 當天沒寫主管時預帶）。沒有回空字串。 */
 function vendorPerson(vendor) {
   const map = FORM_OPTIONS.vendor_person || {};

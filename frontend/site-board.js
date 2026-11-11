@@ -1076,6 +1076,8 @@ function renderHeadcountCard(w) {
     <div class="bar-track"><div class="bar-fill" style="width:${(g.headcount / sum * 100).toFixed(1)}%"></div></div></div>`).join('');
 }
 
+const TRADE_BY = { role: '人員職稱', work: '回報的工項', tasks: '施作項目', labor: '班別（未寫施作項目）' };
+
 function renderWorkforce() {
   const w = DATA.worklog;
   const body = document.getElementById('wfRows');
@@ -1085,7 +1087,7 @@ function renderWorkforce() {
     body.innerHTML = `<tr><td colspan="5"><div class="workforce-empty">
       <span class="empty-mark">／</span><h3>等待今日出工回報</h3>
       <p>各廠商於工務所群組回報後，依當日日期彙整顯示。</p></div></td></tr>`;
-    document.getElementById('wfMeta').textContent = '工項 / 人數 / 施作項目';
+    document.getElementById('wfMeta').textContent = '工種 / 人數 / 施作項目';
     return;
   }
   const pages = workforcePages(w.rows, wfPer);
@@ -1099,13 +1101,17 @@ function renderWorkforce() {
   // 就收掉那一欄，把寬度讓給施作項目
   body.closest('table').classList.toggle('no-sup', !page.rows.some(r => r.supervisor));
   // 廠商欄原文常連工項一起寫（某某連續壁）：拆開才不會被當成廠商全名，原文留在滑鼠提示
+  // 工種欄顯示判斷出的工種（tradeClass：職稱 → 工項 → 施作項目），原寫法留在滑鼠提示；判斷不出來才顯示原文
   swapHtml(body, page.rows.map(r => {
     const c = reportVendor(r.vendor, r.trade);
     const work = c.work === '未標示廠商' ? '' : c.work;
-    const trade = [work && !(c.trade || '').includes(work) ? work : '', c.trade].filter(Boolean).join('・');
+    const raw = [work && !(c.trade || '').includes(work) ? work : '', c.trade].filter(Boolean).join('・');
+    const k = tradeClass(r.vendor, r.trade, r.tasks);
+    const shown = k.cats.join('・') || raw;
+    const tip = k.cats.length ? `${shown}（依${TRADE_BY[k.by]}判斷）${raw ? '\n回報寫法：' + raw : ''}` : raw;
     return `<tr>
     <td title="${esc(r.vendor)}">${esc(c.vendor || (c.work ? '未標示廠商' : r.vendor))}</td>
-    <td title="${esc(trade)}"><div class="clamp2">${esc(trade || '—')}</div></td>
+    <td title="${esc(tip)}"><div class="clamp2">${esc(shown || '—')}</div></td>
     <td>${r.headcount == null ? '—'
       : `<span class="hc"><b>${r.headcount}</b><i style="--w:${(r.headcount / maxHc * 100).toFixed(0)}%"></i></span>`}</td>
     <td>${esc(r.supervisor || '—')}</td>
