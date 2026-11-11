@@ -19,6 +19,10 @@ set FORMS_ONPREM=true
 rem Fake tokens used by backend\tools\e2e_onprem.py
 set WALL_INGEST_TOKEN=t0ken
 set SITE_AGENT_TOKEN=agent-t0ken
+rem Fake CCTV config so the CCTV pages and the remote review endpoints exist (nothing is captured:
+rem the snapshot collector is not scheduled here; port 9 is unreachable for the live view)
+set "CCTV_SNAP_SOURCES=[{"name":"T","url":"http://127.0.0.1:9","channels":[1]}]"
+set CCTV_REVIEW_TOKEN=review-t0ken-0123456789abcdef-e2e
 set PYTHONIOENCODING=utf-8
 if not exist "%UPLOAD_DIR%" mkdir "%UPLOAD_DIR%"
 rem Phone test on company Wi-Fi: add a second arg  lan  (binds 0.0.0.0).

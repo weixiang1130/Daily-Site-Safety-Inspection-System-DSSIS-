@@ -1487,9 +1487,9 @@ def health(db: Session = Depends(get_db)):
 
 # 搬自雲端 api.mts 的路由（雲端搬回內網，見 docs/搬回內網進度.md）。
 # 掛在最後：同一路徑若 main.py 還留有舊版，舊版會先被比對到——搬過來時要刪掉舊的。
-from . import admin_api, form_options_api, forms_flow, worklog_api  # noqa: E402
+from . import admin_api, cctv_review_api, form_options_api, forms_flow, worklog_api  # noqa: E402
 
-for _mod in (forms_flow, form_options_api, worklog_api, admin_api):
+for _mod in (forms_flow, form_options_api, worklog_api, cctv_review_api, admin_api):
     app.include_router(_mod.router)
 
 

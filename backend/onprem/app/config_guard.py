@@ -8,7 +8,8 @@ serve.py 啟動前呼叫 check()：
   - **危險組態拒絕啟動**：SECRET_KEY 沒設或仍是範本字、資料庫退回 SQLite、資料根目錄沒設
   - **危險組態**另含：設了 ERP 連線卻沒有設定檔的 ERP_DB_PASS（全員查不到權限）
   - **可疑組態印警告、照常啟動**：仍連 LocalDB、只聽本機、沒有 HTTPS、AUTH_MODE 不是 ad、
-    看板免登入、沒設備份、內網填報開關沒寫、主機殘留環境變數 FINOPS_PWD
+    看板免登入、沒設備份、內網填報開關沒寫、主機殘留環境變數 FINOPS_PWD、
+    監視器沒設定或沒設判讀權杖
 - 逃生開關 ALLOW_INSECURE_CONFIG=true：危險組態也照常啟動，但每次啟動都點名警告
   （試裝時打開很容易一路帶進正式環境）。
 - 判定用「不是 development」而不是「是 production」：取名 Prod、Staging、UAT 都會被檢查。
@@ -21,6 +22,12 @@ from __future__ import annotations
 import os
 
 PLACEHOLDERS = ("請填入", "change-me", "changeme", "xxx")
+
+
+def review_token_ok(t: str) -> bool:
+    """判讀入口權杖：32 字以上、不是範本字（照抄範本＝入口不開，免得權杖變成公開的範本字）。"""
+    t = (t or "").strip()
+    return len(t) >= 32 and not any(p in t for p in PLACEHOLDERS)
 
 
 def _get(k: str) -> str:
@@ -83,6 +90,11 @@ def check() -> tuple[list[str], list[str]]:
     if _get("FINOPS_PWD"):
         warn.append("主機上有環境變數 FINOPS_PWD（開發筆電用）：正式環境不採用，ERP 密碼只讀設定檔的 "
                     "ERP_DB_PASS。請刪掉這個環境變數，免得之後有人以為改它就生效")
+    if not _get("CCTV_SNAP_SOURCES"):
+        warn.append("CCTV_SNAP_SOURCES 沒設：監視器即時六格、判讀結果、看板的監視器初判整個不出現（不會有錯誤訊息）")
+    elif not review_token_ok(_get("CCTV_REVIEW_TOKEN")):
+        warn.append("有監視器截圖但沒設 CCTV_REVIEW_TOKEN：截圖照拍，但沒有危害判讀（判讀在系統負責人的電腦上做，"
+                    "要靠這個權杖連進來交回結果）。權杖要 32 字以上的隨機字串，範本字不算")
     if not _get("FORMS_ONPREM"):
         warn.append("FORMS_ONPREM 沒寫：內網填報維持關閉（切換日由 cutover.ps1 設定）")
     return danger, warn

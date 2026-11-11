@@ -1143,11 +1143,91 @@ def s15_photos_in_pdf():
     save_out("over.pdf", pq.data)
 
 
+# ---------------------------------------------------------------------------
+# 地端專屬：監視器遠端判讀入口（/api/cctv-review/*，搬到資訊處主機後判讀電腦用）
+# 測試站設了假的 CCTV_SNAP_SOURCES 與 CCTV_REVIEW_TOKEN（run_test_server.cmd）
+# ---------------------------------------------------------------------------
+RH = {"authorization": "Bearer review-t0ken-0123456789abcdef-e2e"}
+UPLOAD_TEST = os.path.join(TMP, "safetyops_test", "uploads")
+
+
+def s16_cctv_review():
+    def rc(method, p, body=None, headers=None):
+        return raw_call(method, p, body, headers, sess=new_session())
+
+    probe = rc("GET", "/api/cctv-review/pending", headers=RH)
+    if probe.status == 404:
+        for n in ("判讀入口：無權杖 401", "判讀入口：錯誤權杖 401", "判讀入口：清單只列檔案存在的截圖、不含伺服器路徑",
+                  "判讀入口：取圖", "判讀入口：路徑跑出上傳資料夾的截圖 404", "判讀入口：驗證失敗整批不寫",
+                  "判讀入口：交回結果寫入、帶出法條", "判讀入口：摘要"):
+            skip(n, "這台沒有設 CCTV_SNAP_SOURCES／CCTV_REVIEW_TOKEN（測試站 run_test_server.cmd 有設）")
+        return
+    ok("判讀入口：無權杖 401", lambda: rc("GET", "/api/cctv-review/pending").status == 401)
+    ok("判讀入口：錯誤權杖 401",
+       lambda: rc("GET", "/api/cctv-review/pending", headers={"authorization": "Bearer wrong"}).status == 401)
+
+    # 準備截圖：一張真的檔、一張檔案不在、一張路徑想跑出上傳資料夾
+    site = os.environ.get("E2E_CCTV_SITE", "BD04")
+    day = tpe_today()
+    rel = f"cctv/{site}/{day}/e2e_T-1.jpg"
+    full = os.path.join(UPLOAD_TEST, *rel.split("/"))
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(CTX["fixtures"][0][3], "rb") as f:
+        jpg = f.read()
+    with open(full, "wb") as f:
+        f.write(jpg)
+    ids = {}
+    for key, path in (("ok", rel), ("missing", f"cctv/{site}/{day}/e2e_missing.jpg"),
+                      ("escape", "../../e2e_escape.jpg")):
+        ex("INSERT INTO cctv_snapshots (site_code, camera, camera_label, slot, taken_at, file_path, created_at) "
+           "VALUES (?, ?, NULL, 0, ?, ?, ?)", site, f"T-{key}", datetime.now(), path, datetime.now())
+        ids[key] = q1("SELECT MAX(id) AS id FROM cctv_snapshots")["id"]
+
+    pend = rc("GET", f"/api/cctv-review/pending?date={day}", headers=RH)
+    listed = [x.get("snapshot_id") for x in (g(pend.data, "pending") or [])]
+    ok("判讀入口：清單只列檔案存在的截圖、不含伺服器路徑",
+       lambda: pend.status == 200 and ids["ok"] in listed and ids["missing"] not in listed
+       and ids["escape"] not in listed and "image_path" not in json.dumps(pend.data)
+       and UPLOAD_TEST.replace("\\", "\\\\") not in json.dumps(pend.data),
+       lambda: (pend.status, listed, ids))
+    img = rc("GET", f"/api/cctv-review/image/{ids['ok']}", headers=RH)
+    ok("判讀入口：取圖", lambda: img.status == 200 and img.data == jpg, lambda: img.status)
+    ok("判讀入口：路徑跑出上傳資料夾的截圖 404",
+       lambda: rc("GET", f"/api/cctv-review/image/{ids['escape']}", headers=RH).status == 404)
+
+    bad = {"results": [
+        {"snapshot_id": ids["ok"], "usable": True, "risk_level": 2,
+         "hazards": [{"category": "高處墜落", "severity": 2, "description": "開口邊緣無護欄"}]},
+        {"snapshot_id": ids["ok"], "usable": True, "hazards": [{"category": "自創類別", "severity": 1,
+                                                                 "description": "x"}]}]}
+    rb = rc("POST", "/api/cctv-review/record", bad, headers=RH)
+    ok("判讀入口：驗證失敗整批不寫",
+       lambda: rb.status == 400 and q1("SELECT COUNT(*) AS n FROM cctv_hazard_reviews WHERE snapshot_id=?",
+                                       ids["ok"])["n"] == 0, lambda: (rb.status, rb.data))
+    good = {"results": [{"snapshot_id": ids["ok"], "usable": True, "scene": "e2e", "people_count": 1,
+                         "hazards": [{"category": "高處墜落", "severity": 3, "description": "開口邊緣無護欄有人作業",
+                                      "box": [0.1, 0.2, 0.4, 0.6]}]}]}
+    rg = rc("POST", "/api/cctv-review/record", good, headers=RH)
+    row = lambda: q1("SELECT f.category, f.severity, f.basis, f.box_w FROM cctv_hazard_findings f "
+                     "JOIN cctv_hazard_reviews r ON r.id=f.review_id WHERE r.snapshot_id=?", ids["ok"])
+    ok("判讀入口：交回結果寫入、帶出法條",
+       lambda: rg.status == 200 and row()["category"] == "高處墜落" and row()["severity"] == 3
+       and bool(row()["basis"]) and abs(float(row()["box_w"]) - 0.3) < 1e-6,
+       lambda: (rg.status, rg.data, row()))
+    sm = rc("GET", f"/api/cctv-review/summary?date={day}", headers=RH)
+    ok("判讀入口：摘要", lambda: sm.status == 200 and "高處墜落" in (sm.data.decode("utf-8") if isinstance(
+        sm.data, bytes) else str(sm.data)), lambda: sm.data)
+    try:
+        os.remove(full)
+    except OSError:
+        pass
+
+
 SECTIONS = [s01_login, s02_worklog_push, s03_coordination_signing, s04_inspection_void, s05_legacy_flow,
             s06_learning, s07_worklog_day, s08_edit_coordination, s09_closed_finding_edit, s10_pipeline_audit,
             s11_multi_photo, s12a_pdf_per_revision, s12b_revision_guard, s12c_void_rules, s12d_dispositions,
             s12e_finish_failure, s12f_export_cursor, s12g_query_and_cache, s12h_completed_docs, s12i_misc,
-            s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf]
+            s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review]
 
 
 def summary(note=""):
