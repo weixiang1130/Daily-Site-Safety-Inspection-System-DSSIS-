@@ -35,6 +35,7 @@ from .auth import (AD_DOMAIN, AUTH_MODE, LOGIN_FAILED_MSG, SECRET_KEY, LoginErro
 from .hazard import (LEVEL_LABEL, level_of, station_level,  # noqa: E402
                      heat_index_c)
 from .heat_guidance import heat_guidance
+from .cold_guidance import cold_guidance  # noqa: E402
 from .noise_guidance import noise_guidance, period_alarms
 from .work_hazards import guide_of, hazards_of
 from . import cctv, cctv_hazards
@@ -1349,6 +1350,17 @@ def environment_snapshot(db: Session, site_by_id: dict = None,
                 st["site"] = site_obj.name
                 st["site_code"] = site_obj.code
 
+    # 低溫提醒的「連續 24 小時」條件要近 24 小時的氣溫（只有氣溫，一個測站一天約百筆）
+    temp_hist: dict = {}
+    if stations:
+        for dev, at, val in (db.query(DeviceReading.device_id, DeviceReading.reading_at, DeviceReading.value_num)
+                             .filter(DeviceReading.device_type == "env",
+                                     DeviceReading.metric == "temperature",
+                                     DeviceReading.device_id.in_(list(stations)),
+                                     DeviceReading.reading_at >= datetime.now() - timedelta(hours=24))):
+            if val is not None:
+                temp_hist.setdefault(dev, []).append((at, float(val)))
+
     environment = []
     for st in stations.values():
         # 廠商的危害等級不可信（實測熱指數 49.4 仍回報 0），排除在判定之外。
@@ -1373,6 +1385,9 @@ def environment_snapshot(db: Session, site_by_id: dict = None,
         st["level"] = station_level(judged)
         st["level_label"] = LEVEL_LABEL[st["level"]]
         st["heat"] = heat_guidance(hi)
+        # 低溫提醒（10°C 以下才有；參考氣象署低溫特報燈號，不是法定分級，不併進測站危害等級）
+        st["cold"] = cold_guidance(judged.get("temperature"), temp_hist.get(st["device_id"], ()),
+                                   judged.get("wind_speed"))
 
         # 噪音：職安的聽力保護（依即時音壓級）與環保的時段管制（廠商旗標）
         # 分開呈現，兩者法源與主管機關都不同

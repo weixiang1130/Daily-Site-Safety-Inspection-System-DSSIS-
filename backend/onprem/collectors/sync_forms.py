@@ -190,6 +190,19 @@ def fetch(since: Optional[str], path: str = "/api/v1/export") -> dict:
     return r.json()
 
 
+def local_board_newer(local_json, cloud_json) -> bool:
+    """地端看板設定比雲端新（各自 config 的 updated_at，取到分鐘比）。地端沒有時間照舊用雲端；
+    雲端沒有時間（從沒在雲端改過）而地端有，算地端新。"""
+    def stamp(s):
+        try:
+            v = (json.loads(s) if isinstance(s, str) else (s or {})).get("updated_at")
+        except (ValueError, AttributeError):
+            return None
+        return v[:16] if isinstance(v, str) and len(v) >= 16 else None
+    a, b = stamp(local_json), stamp(cloud_json)
+    return bool(a and (not b or a > b))
+
+
 def sync_once(full: bool = False) -> tuple:
     """同步一輪。回傳（訊息, 是否還有未取回的資料）。"""
     since = None if full else read_state()
@@ -211,7 +224,9 @@ def sync_once(full: bool = False) -> tuple:
             site.sort_order = row.get("sort_order") or 0
             site.active = bool(row.get("active", True))
             # 舊雲端尚未部署此欄位時保留本機值；空設定也須同步以傳遞刪除。
-            if "board_config" in row:
+            # 地端直接改過、且比雲端那份新（config 的 updated_at）時保留地端：例如只想改內網看板的
+            # 緊急聯絡人。雲端之後再改（時間較新）照樣蓋過來，維持「後改的算數」。
+            if "board_config" in row and not local_board_newer(site.board_config, row["board_config"]):
                 site.board_config = row["board_config"]
                 site.board_revision = row.get("board_revision") or 0
 

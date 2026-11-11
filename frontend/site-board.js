@@ -69,6 +69,7 @@ let contactPer = 6;           // 聯絡人每頁筆數；畫完被裁切會自�
 let lastContactSig = '';      // 聯絡人資料指紋；資料變了才把筆數放回上限
 let hzLayout = null;          // 危害分頁結果 {key, pages:[[索引…]…]}；資料或卡片尺寸變了才重算
 let hzHoldUntil = 0;          // 手動翻頁後暫停自動換頁到這個時間（毫秒）
+let wfHoldUntil = 0, contactHoldUntil = 0;   // 出工表、聯絡人按「‹ ›」後同樣暫停
 const HZ_HOLD_MS = 30000;     // 手動翻頁後停留多久才恢復自動換頁
 let lastLaterHtml = null;     // 「之後」兩個時段的上次內容；沒變就不動 DOM
 let lastTickerSig = null;     // 跑馬燈內容指紋：沒變就不重建（重建會讓捲動從頭開始）
@@ -120,7 +121,9 @@ let WALL = false, WALL_KEY = '', POLL = POLL_MS;
   tick();
   setInterval(tick, 1000);
   setInterval(() => {
-    contactPage++; wfPage++;
+    const now = Date.now();
+    if (now >= contactHoldUntil) contactPage++;
+    if (now >= wfHoldUntil) wfPage++;
     if (Date.now() >= hzHoldUntil) hzPage++;   // 剛手動翻過就先停在那一頁
     if (DATA) { renderContacts(); renderWorkforce(); renderHazards(); }
   }, PAGE_MS);
@@ -159,9 +162,27 @@ let WALL = false, WALL_KEY = '', POLL = POLL_MS;
     renderHazards();
   });
 
+  // 本日出工、緊急連絡人：「‹ ›」手動翻頁（多於一頁才出現），翻完停留 30 秒再恢復自動換頁
+  const pager = (id, flip) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', e => {
+      const b = e.target.closest('button[data-d]');
+      if (b && DATA) flip(+b.dataset.d);
+    });
+  };
+  pager('wfPager', d => { wfPage += d; wfHoldUntil = Date.now() + HZ_HOLD_MS; renderWorkforce(); });
+  pager('contactPager', d => { contactPage += d; contactHoldUntil = Date.now() + HZ_HOLD_MS; renderContacts(); });
+
   initSites(brand);
   initCctv(brand);
 })();
+
+/** 換頁鈕只在多於一頁時出現。頁碼可能被按成負數，取餘數一律用這個 */
+function showPager(id, pages) {
+  const el = document.getElementById(id);
+  if (el) el.hidden = !(pages > 1);
+}
+const mod = (n, m) => ((n % m) + m) % m;
 
 // ---------------------------------------------------------------------------
 // 監視器初判（地端 /api/cctv-hazards/alerts）。
@@ -648,6 +669,12 @@ function noticeItems() {
       title: `熱危害${st.heat.name || ''}・熱指數 ${fmt(st.metrics.heat_index)}°C`,
       body: st.heat.principle || '請加強熱危害防護' });
   }
+  // 低溫橙燈（非常寒冷）以上也上佈告：持續低溫要調整作業時段，值班人員要看得到
+  if (st && st.cold && st.cold.level >= 2) {
+    list.push({ tag: '警示', cls: 'bad',
+      title: `低溫${st.cold.name || ''}・氣溫 ${fmt(st.cold.value)}°C`,
+      body: st.cold.principle || '請加強低溫防護' });
+  }
   if (st && st.noise && st.noise.level >= 3) {
     list.push({ tag: '警示', cls: 'bad',
       title: `噪音${st.noise.name || ''}・${fmt(st.metrics.noise, 0)} dB`,
@@ -764,10 +791,12 @@ function renderContacts() {
     swapHtml(body, '<p class="empty">尚未設定聯絡人，請由「看板管理」維護。</p>');
     progressTicks(document.getElementById('contactPage'), 0);
     document.getElementById('contactPage')._tick = '';
+    showPager('contactPager', 0);
     return;
   }
   const pages = Math.ceil(rows.length / PER);
-  const pg = contactPage % pages;
+  const pg = mod(contactPage, pages);
+  showPager('contactPager', pages);
   // 窄卡：一筆兩行（項目在上，姓名＋電話在下）
   swapHtml(body, rows.slice(pg * PER, pg * PER + PER).map(c => `<div class="contact">
     <span class="role">${esc(c.role)}</span>
@@ -776,7 +805,11 @@ function renderContacts() {
   // 只在頁碼變了才重畫，資料輪詢重畫內容時進度不會被打斷重來
   const cp = document.getElementById('contactPage');
   const tickSig = `${pg}/${pages}`;
-  if (cp._tick !== tickSig) { cp._tick = tickSig; progressTicks(cp, pages, pg, PAGE_MS); }
+  // 手動翻頁後要停較久：進度條照實際停留時間跑，才不會填滿後卻沒換頁
+  if (cp._tick !== tickSig) {
+    cp._tick = tickSig;
+    progressTicks(cp, pages, pg, Math.max(PAGE_MS, contactHoldUntil - Date.now()));
+  }
   // 牆面 overflow:hidden：放不下就少放一筆重畫（同出工表）；手機版卡片高度
   // 跟著內容長，不會溢出，也就不會縮
   const panel = body.closest('.board-panel');
@@ -824,7 +857,15 @@ function renderEnvActions(st) {
       <cite title="${esc(basisFull)}">依據：${esc(basis)}</cite></section>`;
   const parts = [];
   const h = st.heat;
-  if (h) {
+  const c = st.cold;
+  if (c) {
+    // 低溫（10°C 以下才有）：與熱危害同一個位置——這麼冷時熱指數一定是第零級，不必兩張都放
+    const wc = c.wind_chill != null ? `<p class="act-sun">風寒體感 <b>${fmt(c.wind_chill)}°C</b></p>` : '';
+    const span = c.max_24h != null ? `近 24 小時最高 ${fmt(c.max_24h)}°C。` : '近 24 小時讀數不足，只依現值判斷。';
+    parts.push(card(c.level, '低溫・氣溫（測站參考值）', c.name || '', fmt(c.value), '°C',
+      (c.focus || []).slice(0, 2).map(item).join(''), wc, '氣象署低溫燈號、職安法§6',
+      `${c.basis || ''}${span}${c.principle || ''}`));
+  } else if (h) {
     const crews = h.level >= 2 ? sunExposedCrews() : [];
     // 有日曬工項要列時，措施只留一條，卡片才放得下
     const list = (h.reminders && h.reminders.length ? h.reminders : h.focus || []).slice(0, crews.length ? 1 : 2);
@@ -1084,6 +1125,7 @@ function renderWorkforce() {
   renderHeadcountCard(w);
   if (!w.rows.length) {
     body._html = undefined;
+    showPager('wfPager', 0);
     body.innerHTML = `<tr><td colspan="5"><div class="workforce-empty">
       <span class="empty-mark">／</span><h3>等待今日出工回報</h3>
       <p>各廠商於工務所群組回報後，依當日日期彙整顯示。</p></div></td></tr>`;
@@ -1091,7 +1133,8 @@ function renderWorkforce() {
     return;
   }
   const pages = workforcePages(w.rows, wfPer);
-  const page = pages[wfPage % pages.length];
+  const page = pages[mod(wfPage, pages.length)];
+  showPager('wfPager', pages.length);
 
   // 工種與施作項目截為兩行（滑鼠停留看全文）：長文字撐高列高，是牆面
   // 裁切半列的主因；截行讓每列高度有上限，下面的自適應列數才會收斂。

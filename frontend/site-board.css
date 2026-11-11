@@ -220,6 +220,10 @@ html.board-scale{background:#050506}
 .cctv-cap:empty{display:none}
 /* 監視器格的「待查核／即時」切換 */
 .cctv-mode{display:inline-flex;gap:.25rem;flex-shrink:0}
+/* 本日出工、緊急連絡人的「‹ ›」手動換頁：多於一頁才出現（hidden 屬性） */
+.pager{display:inline-flex;gap:.25rem;flex-shrink:0}.pager[hidden]{display:none}
+.pager button{cursor:pointer;font:700 .875rem/1 var(--font-ui);color:var(--fg-muted);width:1.75rem;height:1.5rem;padding:0;border:1px solid var(--line,rgba(0,0,0,.2));background:transparent;border-radius:.25rem}
+.pager button:hover,.pager button:focus-visible{color:var(--fg,#111);border-color:var(--fg,#111)}
 .cctv-mode button{cursor:pointer;font:600 .75rem var(--font-ui);color:var(--fg-muted);padding:.2rem .55rem;border:1px solid var(--line,rgba(0,0,0,.2));background:transparent;border-radius:.25rem}
 .cctv-mode button[aria-pressed="true"]{color:#fff;background:var(--fg,#111);border-color:transparent}
 .cctv-alert.live{background:rgba(0,0,0,.65);font-weight:600}
