@@ -274,7 +274,8 @@ def mis02(ref: str, base: str | None, am: list[str], deleted: list[str], pkg: Pa
     removed = [k for k in old if k not in new] if base else []
     py = [p for p in am + deleted if p.endswith(".py")]
     fe = [p for p in am if p.startswith("frontend/")]
-    db = [p for p in am if p.endswith("app/db.py")]
+    # 完整包把每個檔都算「新增」，不能拿 db.py 在不在包裡判斷有沒有資料庫異動（首次部署另有說明）
+    db = [p for p in am if p.endswith("app/db.py")] if base else []
     lines = [
         f"# MIS02 更新說明（草稿，{datetime.now():%Y-%m-%d}）",
         "",
@@ -305,9 +306,12 @@ def mis02(ref: str, base: str | None, am: list[str], deleted: list[str], pkg: Pa
         *[f"- 刪除 `{k}`：可從設定檔移除，留著也不影響" for k in removed],
         *(["- 本次無設定異動"] if not (added or removed) else []),
         "",
-        "## 五、資料庫異動  本次 " + ("■ 有 □ 無（請補）" if db else "□ 有 ■ 無"),
-        ("- app/db.py 有異動：服務啟動時 init_db 會自動建立新表、補欄位（可重複執行）。"
-         "部署前先備份資料庫（backup_db.py）。不可逆的變更另外說明" if db else "- 本次無資料庫異動"),
+        "## 五、資料庫異動  本次 " + ("首次部署" if not base else "■ 有 □ 無（請補）" if db else "□ 有 ■ 無"),
+        ("- 首次部署：資料庫由系統負責人提供的 .bak 還原（部署手冊第四節第 3、5 步），還原後請 DBA 以管理帳號"
+         "在 backend\\onprem 執行一次 init_db（服務帳號平時只有讀寫權限）；搬遷對帳用 move_manifest.py verify" if not base
+         else "- app/db.py 有異動：服務啟動時 init_db 會自動建立新表、補欄位（可重複執行）；服務帳號只有讀寫權限時"
+              "請 DBA 先以管理帳號執行一次 init_db（部署手冊第四節第 3 步）。部署前先備份資料庫（backup_db.py）。"
+              "不可逆的變更另外說明" if db else "- 本次無資料庫異動"),
         "",
         "## 六、部署後驗證",
         "- 在程式資料夾的 backend\\onprem 執行 `..\\..\\.venv\\Scripts\\python ..\\tools\\verify_install.py`："
@@ -321,7 +325,8 @@ def mis02(ref: str, base: str | None, am: list[str], deleted: list[str], pkg: Pa
         "- 影響範圍：（請補）",
         "- 回復：停 SafetyOps 排程與服務 → 程式資料夾除 .env.onprem、.venv 外換回上一版（完整包或部署前備份）→ 啟動，"
         "/health 的 version 為上一版（步驟見部署手冊「回退到上一版」）",
-        ("- 資料庫：本版有異動，但只增不減（加表、加欄位），舊版程式可直接使用，不必還原；不可逆的異動請在此另寫（請確認）"
+        ("- 資料庫：首次部署，回退＝改回原系統（見部署手冊第十二節）" if not base
+         else "- 資料庫：本版有異動，但只增不減（加表、加欄位），舊版程式可直接使用，不必還原；不可逆的異動請在此另寫（請確認）"
          if db else "- 資料庫：本版無異動，回退不必動資料庫"),
         "",
     ]
