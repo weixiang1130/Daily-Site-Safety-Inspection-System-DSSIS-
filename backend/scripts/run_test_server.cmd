@@ -11,6 +11,8 @@ chcp 65001 >nul
 set SAFETYOPS_NO_ENV_FILE=1
 set MSSQL_DATABASE=SafetyOps_Test
 set UPLOAD_DIR=%TEMP%\safetyops_test\uploads
+rem Logs (audit.log) away from the production logs folder
+set LOG_DIR=%TEMP%\safetyops_test\logs
 set AUTH_MODE=local
 set SECRET_KEY=test-secret-0123456789abcdef
 set PRIMARY_SITE_CODE=BD04

@@ -3,14 +3,9 @@
 
     這台主機是什麼
     --------------
-    整套系統唯一需要「自己跑程式」的機器。它必須同時滿足兩件事：
-
-      * **在公司內網**——NAS 列控表與門禁資料庫只有內網拿得到
-      * **連得到網際網路**——填報站（表單同步）、人臉裝置、氣象站平台
-        都在外網
-
-    工地辦公室的電腦兩件都不符合（連不到內網、什麼都不能裝），
-    因此工地是用瀏覽器看雲端看板，不跑任何程式。見 docs/地端戰情室.md。
+    整套系統唯一需要「自己跑程式」的機器（網站、資料庫連線、各收集程式、監視器截圖）。
+    要連得到的內網設備與外部網址見 docs/資訊處部署手冊.md「要開的連線」。
+    同仁、戰情室大螢幕都用瀏覽器連這台；監視器危害判讀由系統負責人的電腦連進來做。
 
     用法
     ----
@@ -24,8 +19,8 @@
 
 [CmdletBinding()]
 param(
-    # 儀表板對外的埠。預設 8000，與 run_server.cmd 一致。
-    [int]$Port = 8000,
+    # 服務的埠（防火牆規則與收尾提示用）。不給＝照設定檔 PORT，沒寫才是 8000（與 app.serve 一致）
+    [int]$Port = 0,
     [switch]$CheckOnly,
     # 切換到內網填報（或 .env.onprem 已是 FORMS_ONPREM=true）：註冊出工推送改指內網、
     # 移除雲端表單同步。平常不要加——切換日由 cutover.ps1 處理
@@ -47,6 +42,14 @@ $Onprem  = Join-Path $Root 'backend\onprem'
 $Hidden  = Join-Path $Scripts 'run_hidden.vbs'
 $Venv    = Join-Path $Root '.venv'
 $VenvPy  = Join-Path $Venv 'Scripts\python.exe'
+$EnvFile = Join-Path $Root '.env.onprem'
+$EnvAll  = if (Test-Path $EnvFile) { Get-Content $EnvFile -Raw -Encoding UTF8 } else { '' }
+function Get-EnvValue([string]$key) {
+    # 與 cutover.ps1 同一套：[ \t] 不跨行（空值的 KEY= 不會讀到下一行）
+    $m = [regex]::Match($EnvAll, "(?m)^[ \t]*$([regex]::Escape($key))[ \t]*=[ \t]*([^\r\n]*?)[ \t]*\r?$")
+    if ($m.Success) { $m.Groups[1].Value } else { $null }
+}
+if (-not $Port) { $p = Get-EnvValue 'PORT'; $Port = if ($p -match '^\d+$') { [int]$p } else { 8000 } }
 
 $script:Failed = @()
 
@@ -114,7 +117,11 @@ if ($express) {
     if ($express.StartType -ne 'Automatic') {
         Say-Warn ' 啟動類型不是「自動」，主機重開後資料庫不會自己起來'
     }
-    Say-Warn ' 請確認 .env.onprem 內有一行：MSSQL_SERVER=.\SQLEXPRESS'
+    if (-not (Get-EnvValue 'MSSQL_SERVER')) {
+        Say-Warn ' 設定檔沒有 MSSQL_SERVER（會退回 LocalDB）：請加一行 MSSQL_SERVER=.\SQLEXPRESS'
+    }
+} elseif (Get-EnvValue 'MSSQL_SERVER') {
+    Say-Ok '設定檔已指定 MSSQL_SERVER（公司既有 SQL Server 或其他執行個體）'
 } else {
     Say-Warn @'
  沒有 SQL Server Express，將沿用 LocalDB。
@@ -318,8 +325,7 @@ if ($CheckOnly) {
 }
 
 # --- 7. 防火牆 -------------------------------------------------------------
-# 只對「私人／網域」放行，不對公用網路。這是給內網的戰情室大螢幕連的；
-# 工地電腦看的是雲端看板，不會連到這個埠。
+# 只對「私人／網域」放行，不對公用網路：同仁電腦、戰情室大螢幕、公司 Wi-Fi 的手機與判讀電腦都在內網。
 Say-Step '7/7 防火牆'
 # 封鎖規則優先於允許規則：python.exe 曾在「允許存取」視窗被按取消，就會留下封鎖規則，
 # 開了埠其他電腦還是連不上，而且沒有任何錯誤訊息
@@ -358,21 +364,22 @@ $ip = (Get-NetIPAddress -AddressFamily IPv4 |
        Select-Object -First 1).IPAddress
 Write-Host @"
 
-內網大螢幕——工地看板（五區塊）：
+首頁與工地看板（戰情室大螢幕）：
+    http://$env:COMPUTERNAME`:$Port/static/home.html
     http://$env:COMPUTERNAME`:$Port/static/dashboard.html
     http://$ip`:$Port/static/dashboard.html
-  缺失分析在首頁 /static/home.html，監視器在 /static/cctv-hazards.html
-
-工地電腦看的是雲端看板，網址不同（資料由 GitHub Actions 供應，
-與這台主機無關，見 docs/工地看板雲端排程.md）：
-    https://<你的站台>/static/dashboard.html?k=<WALL_TOKEN>
+  監視器即時六格 /static/cctv-grid.html、判讀結果 /static/cctv-hazards.html
 
 還要做的事：
  1. 服務啟動：有給 -ServiceAccount 的話重開機或執行 schtasks /run /tn SafetyOps-Server；
-    沒給的話登出再登入一次（開發筆電做法，掛在登入觸發）。之後開 http://<主機>:8000/health 應回 ok
- 2. 電源設定改成「永不睡眠」，否則半夜收集程式會斷、內網看板資料會停住
- 3. 確認雲端已設好 WALL_TOKEN，否則工地的 ?k= 網址無法免登入（回 401）
- 4. 首次啟用先手動跑一次表單同步確認：
-      cd backend\onprem
-      python -m collectors.sync_forms
+    沒給的話登出再登入一次（開發筆電做法，掛在登入觸發）。之後開 http://<主機>:$Port/health 應回 ok
+ 2. 電源設定改成「永不睡眠」，否則半夜收集程式會斷、看板資料會停住
+ 3. 照 docs\資訊處部署手冊.md「八、驗收清單」逐項確認（含監視器六格與當天判讀）
 "@
+if (Get-EnvValue 'CLOUD_API_URL') {
+    Write-Host @"
+ 4. 首次啟用先手動跑一次表單同步確認（切換到內網填報前才需要）：
+      cd backend\onprem
+      ..\..\.venv\Scripts\python -m collectors.sync_forms
+"@
+}

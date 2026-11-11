@@ -245,6 +245,9 @@ def _reload_session_user(user_id: int):
         db.close()
 
 
+# 寫入操作日誌（app/audit_log.py）：排在閒置檢查裡面，讀得到登入者，也看得到閒置登出後的結果
+from .audit_log import AuditLogMiddleware  # noqa: E402
+app.add_middleware(AuditLogMiddleware)
 app.add_middleware(IdleSessionMiddleware)
 app.add_middleware(
     SessionMiddleware,
@@ -569,6 +572,8 @@ def _winauth_page(status: int, msg: str, headers=None) -> Response:
         '<div class="auth-wrap"><div class="card"><h2>無法自動登入</h2>'
         f'<p>{html.escape(msg)}</p>'
         '<p><a href="/static/index.html?manual=1"><button style="width:100%">改用帳號密碼登入</button></a></p>'
+        '<p style="font-size:13px">要查卡在哪一段（人員資料、ERP 角色）：開 '
+        '<a href="/api/whoami/windows">/api/whoami/windows</a>（只診斷、不登入）</p>'
         '</div></div>')
     return Response(body, status_code=status, media_type="text/html; charset=utf-8",
                     headers=headers or {})
@@ -614,6 +619,41 @@ def login_windows(request: Request, next: str = "/static/home.html"):
     _start_session(request, user, via="windows")
     print(f"[auth] Windows 自動登入：{user.username}")
     return RedirectResponse(target, status_code=302)
+
+
+@app.get("/api/whoami/windows")
+def whoami_windows(request: Request):
+    """登不進去的人也能看的身分診斷：用目前登入 Windows 的帳號走一次自動登入的驗證（同一套防中繼與網域檢查），
+    再逐段回報人員資料與角色判定。**只診斷、不登入、不建帳號**（管理員也一樣）；只回報握手證明的這個帳號，
+    不接受帳號參數（否則等於讓人查別人、繞過登入失敗一律同一句話的設計）。"""
+    from fastapi.responses import JSONResponse
+    if AUTH_MODE != "ad":
+        raise HTTPException(404, "未啟用公司帳號登入")
+    from . import winauth
+    from .auth import diagnose_ad_account
+
+    def stage1_fail(status, reason, headers=None):
+        return JSONResponse({"stage_auth": {"ok": False, "reason": reason}, "result": "會被擋下",
+                             "note": "只診斷、不登入"}, status_code=status, headers=headers or {})
+
+    header = request.headers.get("authorization", "")
+    if not header:
+        return stage1_fail(401, "瀏覽器沒有自動提供 Windows 帳號（網址請用主機名稱、不要用 IP；"
+                                "或這台不是公司電腦）", {"WWW-Authenticate": "NTLM"})
+    try:
+        kind, value = winauth.step(tuple(request.scope.get("client") or ("?", 0)), header,
+                                   tls=request.url.scheme == "https")
+    except winauth.WinAuthError as e:
+        return stage1_fail(403, str(e))
+    if kind == "challenge":
+        return stage1_fail(401, "驗證中…", {"WWW-Authenticate": value})
+    domain, _, account = value.rpartition("\\")
+    if not AD_DOMAIN or domain.lower() != AD_DOMAIN.lower():
+        return stage1_fail(403, f"目前登入 Windows 的不是公司網域帳號（{domain or '本機'}）")
+    out = {"stage_auth": {"ok": True, "windows_account": value}, "note": "只診斷、不登入"}
+    out.update(diagnose_ad_account(account))
+    print(f"[auth] 身分診斷：{value} → {out['result']}（{out['reason']}）")
+    return out
 
 
 @app.post("/api/logout")
@@ -1467,20 +1507,25 @@ def branding():
 @app.get("/api/health")
 def health(db: Session = Depends(get_db)):
     """健康檢查：確認資料庫連得上、模板已匯入。不用登入（資訊處監控探測用；/health 與 /api/health 同一支）。
-    version＝部署包的版本（VERSION.txt，開發機沒有）；config_warnings＝上線組態警告數，詳細看服務日誌。"""
+    version＝部署包的版本（VERSION.txt，開發機沒有）；config_warnings＝上線組態警告數，詳細看服務日誌；
+    schema_problems＝啟動時補不上的資料庫結構數（應為 0；不是 0 多半是服務帳號沒有改結構權限，見 server.log）。"""
     from .config_guard import app_env, check
+    from .db import SCHEMA_PROBLEMS
     vf = os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), "VERSION.txt")
     version = open(vf, encoding="utf-8").readline().strip() if os.path.isfile(vf) else None
     danger, warn = check()
+    # 只數主鍵：db.query(Finding).count() 會列出所有欄位，資料庫少一個欄位（服務帳號補不上）時
+    # 連健康檢查都 500，監控只看得到「資料庫掛了」，看不到真正原因 schema_problems
     return {
-        "ok": True,
+        "ok": not SCHEMA_PROBLEMS,
         "version": version,
         "app_env": app_env(),
         "config_warnings": len(danger) + len(warn),
+        "schema_problems": len(SCHEMA_PROBLEMS),
         "database": db_info(),
-        "form_templates": db.query(FormTemplate).count(),
-        "form_items": db.query(FormItem).count(),
-        "findings": db.query(Finding).count(),
+        "form_templates": db.query(func.count(FormTemplate.form_code)).scalar(),
+        "form_items": db.query(func.count(FormItem.id)).scalar(),
+        "findings": db.query(func.count(Finding.id)).scalar(),
         "server_time": datetime.now().isoformat(timespec="seconds"),
     }
 

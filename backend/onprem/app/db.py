@@ -846,7 +846,7 @@ def _add_missing_columns():
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE {table.name} ADD {ddl}"))
             except Exception as e:                    # noqa: BLE001
-                print(f"[db] 無法補上 {table.name}.{col.name}：{e}")
+                _schema_problem(f"補上欄位 {table.name}.{col.name}", e)
 
 
 def _scalar_default_sql(col):
@@ -881,6 +881,21 @@ DDL_LOCK_TIMEOUT_MS = 15000
 
 
 _INIT_DONE = False
+# 啟動時補不上的資料庫結構（欄位、索引、檢視表）。平時服務帳號只給讀寫，新版有資料庫異動時就會補不上：
+# 服務照常啟動，但用到缺的欄位的功能會 500。/health 回報筆數，init_db 結束印一段大聲的說明
+SCHEMA_PROBLEMS: list[str] = []
+INIT_DB_CMD = r'..\..\.venv\Scripts\python -c "from app.db import init_db; init_db()"'
+
+
+def _schema_problem(what: str, e: Exception) -> None:
+    msg = f"{what}：{e}"
+    SCHEMA_PROBLEMS.append(what)
+    print(f"[db] 無法{msg}")
+
+
+def _is_permission_error(e: Exception) -> bool:
+    t = str(e).lower()
+    return "permission" in t or "權限" in t or "(262)" in t or "(1088)" in t or "(3704)" in t
 
 
 def init_db():
@@ -905,6 +920,11 @@ def init_db():
         try:
             _create_schema()
         except Exception as e:                        # noqa: BLE001
+            if _is_permission_error(e):
+                raise RuntimeError(
+                    "資料庫初始化失敗：連線帳號沒有建表權限（這一版要新增資料表）。"
+                    f"請 DBA 以管理帳號在 backend\\onprem 執行一次 {INIT_DB_CMD}，"
+                    f"或部署期間暫時給服務帳號 db_ddladmin，再重啟服務。原始錯誤：{e}") from e
             raise RuntimeError(
                 f"資料庫初始化失敗或在等待鎖時逾時"
                 f"（上限 {DDL_LOCK_TIMEOUT_MS} 毫秒）。"
@@ -917,6 +937,13 @@ def init_db():
             engine.dispose()      # 收掉帶有 LOCK_TIMEOUT 的連線，不留給後續查詢
     else:
         _create_schema()
+    if SCHEMA_PROBLEMS:
+        more = " 等" if len(SCHEMA_PROBLEMS) > 8 else ""
+        print(f"[db] ===== 資料庫結構有 {len(SCHEMA_PROBLEMS)} 項沒補上：{'、'.join(SCHEMA_PROBLEMS[:8])}{more} =====", flush=True)
+        print("[db] 最常見的原因是連線帳號只有讀寫權限，而這一版有資料庫異動（MIS02「五、資料庫異動」）。"
+              "服務照常啟動，但用到缺少欄位的功能會出錯（500）。"
+              f"處理：請 DBA 以管理帳號在 backend\\onprem 執行一次 {INIT_DB_CMD}，"
+              "或暫時給服務帳號 db_ddladmin 後重啟；之後 /health 的 schema_problems 應為 0", flush=True)
 
 
 def _create_schema():
@@ -943,7 +970,7 @@ def _backfill_updated_at():
                 if conn.execute(_t(f"SELECT 1 FROM {table} WHERE updated_at IS NULL")).first():
                     conn.execute(_t(f"UPDATE {table} SET updated_at = {value} WHERE updated_at IS NULL"))
         except Exception as e:                        # noqa: BLE001
-            print(f"[db] 無法補 {table}.updated_at：{e}")
+            _schema_problem(f"補 {table}.updated_at", e)
 
 
 # 分析用檢視表（Power BI、Excel 直接連）。只在 SQL Server 建；每次啟動 CREATE OR ALTER，
@@ -1043,7 +1070,7 @@ def _create_views():
             with engine.begin() as conn:
                 conn.execute(_t(f"CREATE OR ALTER VIEW {name} AS{body}"))
         except Exception as e:                        # noqa: BLE001
-            print(f"[db] 無法建立檢視表 {name}：{e}")
+            _schema_problem(f"建立檢視表 {name}", e)
 
 
 def _widen_text_columns():
@@ -1075,7 +1102,7 @@ def _widen_text_columns():
                     conn.execute(text(f"ALTER TABLE {table.name} ALTER COLUMN {col.name} NVARCHAR(MAX) {null}"))
                 print(f"[db] {table.name}.{col.name} 加寬為 NVARCHAR(MAX)（原 {t.length} 字）")
             except Exception as e:            # noqa: BLE001
-                print(f"[db] 無法加寬 {table.name}.{col.name}：{e}")
+                _schema_problem(f"加寬欄位 {table.name}.{col.name}", e)
 
 
 def _add_missing_indexes():
@@ -1098,7 +1125,7 @@ def _add_missing_indexes():
             try:
                 ix.create(engine)
             except Exception as e:                    # noqa: BLE001
-                print(f"[db] 無法補上索引 {table.name}.{ix.name}：{e}")
+                _schema_problem(f"補上索引 {table.name}.{ix.name}", e)
 
 
 def db_info() -> str:
@@ -1107,6 +1134,13 @@ def db_info() -> str:
         return "SQLite（開發用）"
     if IS_MSSQL:
         if os.environ.get("DATABASE_URL"):
-            return "SQL Server（由 DATABASE_URL 指定）"
+            # 只取主機與資料庫名稱（不含帳號密碼），讓監控與驗收看得出連到哪一個庫
+            from sqlalchemy.engine import make_url
+            u = make_url(DATABASE_URL)
+            odbc = dict(kv.split("=", 1) for kv in (u.query.get("odbc_connect") or "").split(";") if "=" in kv)
+            odbc = {k.strip().upper(): v.strip() for k, v in odbc.items()}
+            server = odbc.get("SERVER") or u.host or "?"
+            name = odbc.get("DATABASE") or u.database or "?"
+            return f"SQL Server {server} / {name}（DATABASE_URL）"
         return f"SQL Server {MSSQL_SERVER} / {MSSQL_DATABASE}"
     return DATABASE_URL.split("://", 1)[0] + "（由 DATABASE_URL 指定）"

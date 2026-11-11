@@ -246,6 +246,50 @@ def _ad_account_user(db, user, account: str):
     return user
 
 
+def diagnose_ad_account(account: str) -> dict:
+    """只診斷、不寫入：AD 已確認是本人之後，照 _ad_account_user 同一套規則走一遍，回報每段結果。
+    給 /api/whoami/windows（登不進去的人也能看卡在哪）與查修用；不建帳號、不改角色、不開 session。"""
+    from . import erp_authz
+    account = normalize_account(account)
+    out = {"account": account, "stage_person": None, "stage_role": None,
+           "result": "會被擋下", "role": None, "site_code": None, "reason": ""}
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(func.lower(User.username) == account).first()
+        if user and user.password_hash not in (AD_PASSWORD_MARK, AD_AUTO_MARK):
+            out["reason"] = "同名的是本機帳號，不接受公司帳號登入（請改用該帳號的本機密碼）"
+            return out
+        if user and not user.active:
+            out["reason"] = "本系統帳號已停用（ad_users enable 可重新啟用）"
+            return out
+        if user and user.password_hash == AD_PASSWORD_MARK:
+            site = db.get(Site, user.site_id) if user.site_id else None
+            out.update(result="可登入", role=user.role, site_code=site.code if site else None,
+                       stage_role="手動開通（優先於 ERP）", reason="手動開通的帳號")
+            return out
+        if not erp_authz.configured():
+            out["reason"] = "沒設 ERP 連線，只有手動開通的帳號進得去"
+            return out
+        try:
+            dec = erp_authz.decide(account, os.environ.get("PRIMARY_SITE_CODE", "").strip())
+        except erp_authz.ErpUnavailable as e:
+            out["reason"] = f"ERP 連不上（登入會回 503）：{e}"
+            return out
+        out["stage_person"] = {k: dec[k] for k in ("source", "emp_no", "name", "dept", "on_job")}
+        out["stage_role"] = {k: dec[k] for k in ("erp", "unmapped", "stopped_at")}
+        out["reason"] = dec["reason"]
+        if not dec["role"]:
+            return out
+        if dec["site_code"] and not db.query(Site).filter(
+                Site.code == dec["site_code"], Site.active == True).first():  # noqa: E712
+            out["reason"] = f"判定的工地 {dec['site_code']} 不在本系統或已停用（AUTH_PROJECT_SITES）"
+            return out
+        out.update(result="可登入", role=dec["role"], site_code=dec["site_code"])
+        return out
+    finally:
+        db.close()
+
+
 def user_for_ad_account(account: str):
     """Windows 自動登入用：AD 帳號已由 Windows 驗證過，找出（或依 ERP 建立）本系統帳號。"""
     account = normalize_account(account)

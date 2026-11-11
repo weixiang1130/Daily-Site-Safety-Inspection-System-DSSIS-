@@ -10,7 +10,9 @@
 做什麼
 ------
 1. BACKUP DATABASE … WITH CHECKSUM 到 BACKUP_DIR，檔名帶日期時間
-2. RESTORE VERIFYONLY 驗證這份檔案讀得回來；驗證失敗回傳非 0（排程日誌看得到）
+2. RESTORE VERIFYONLY 驗證這份檔案讀得回來；驗證失敗回傳非 0（排程日誌看得到）。
+   這一步要 CREATE DATABASE 權限：正式主機的服務帳號只有 db_backupoperator 時會略過並在日誌提示
+   （2026-11-11 以同權限帳號實測），讀回驗證改由 DBA 每月 --restore-test
 3. 只刪「本工具產生、同一個資料庫」的舊檔，保留最近 BACKUP_KEEP 份（預設 14）
 
 不壓縮：Express 與 LocalDB 不一定支援 WITH COMPRESSION。
@@ -178,17 +180,29 @@ def main() -> int:
         # 先寫到暫存名，驗證過才改名：備份到一半當機，不會留下一份看起來正常的檔案
         part = bak.with_suffix(".bak.part")
         started = datetime.now()
+        verified = True
         try:
             run(cur, f"BACKUP DATABASE {qname(dbname)} TO DISK = ? WITH INIT, FORMAT, CHECKSUM, "
                      f"NAME = ?", str(part), f"SafetyOps {dbname} {stamp}")
-            run(cur, "RESTORE VERIFYONLY FROM DISK = ? WITH CHECKSUM", str(part))
+            try:
+                run(cur, "RESTORE VERIFYONLY FROM DISK = ? WITH CHECKSUM", str(part))
+            except Exception as e:                  # noqa: BLE001
+                # RESTORE VERIFYONLY 要 CREATE DATABASE 權限（錯誤 262），部署手冊給服務帳號的 db_backupoperator 沒有。
+                # 備份本身已 WITH CHECKSUM 逐頁檢查；讀回驗證改由 DBA 定期跑 --restore-test。其他錯誤照常失敗
+                if "(262)" not in str(e) and "permission" not in str(e).lower():
+                    raise
+                verified = False
         except Exception:
             part.unlink(missing_ok=True)
             raise
         part.replace(bak)
         secs = (datetime.now() - started).total_seconds()
-        print(f"{started:%Y-%m-%d %H:%M:%S} 備份完成並驗證：{bak.name}"
+        how = "完成並驗證" if verified else "完成（寫入時已逐頁 CHECKSUM）"
+        print(f"{started:%Y-%m-%d %H:%M:%S} 備份{how}：{bak.name}"
               f"（{bak.stat().st_size / 1048576:.1f} MB，{secs:.0f} 秒）")
+        if not verified:
+            print("注意：連線帳號沒有 CREATE DATABASE 權限，略過讀回驗證（RESTORE VERIFYONLY）。"
+                  "請 DBA 每月以管理帳號執行一次 backup_db.py --restore-test 實際還原演練")
 
         if args.restore_test:
             restore_test(cur, dbname, bak)

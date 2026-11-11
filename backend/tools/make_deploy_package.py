@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import re
 import subprocess
@@ -42,6 +43,8 @@ INCLUDE = [
     "backend/onprem/",
     "backend/scripts/",
     "backend/tools/backup_db.py",
+    "backend/tools/move_manifest.py",
+    "backend/tools/verify_install.py",
     "backend/tools/push_worklog_onprem.py",
     "backend/tools/migrate_cloud.py",
     "backend/tools/cctv_review.py",
@@ -135,6 +138,27 @@ def env_keys(ref: str) -> dict:
     return keys
 
 
+def norm_hash(data: bytes) -> str:
+    """統一換行後的 SHA-256：git 裡是 LF、包裡與主機上可能是 CRLF（core.autocrlf、.cmd 轉 CRLF），
+    直接比雜湊會全部不一致。verify_install.py 用同一套算法。"""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def file_list(ref: str) -> str:
+    """這一版**完整**交付範圍的檔案清單與雜湊（FILES.sha256）。完整包、差異包都帶完整清單：
+    資訊處疊完差異包後跑 verify_install.py，就能確認整個程式資料夾＝這一版（疊包驗證）。"""
+    paths = files_at(ref)
+    raw = subprocess.run(["git", "archive", "--format=zip", ref, "--", *paths], cwd=ROOT,
+                         check=True, capture_output=True).stdout
+    src = zipfile.ZipFile(io.BytesIO(raw))
+    head = git("rev-parse", "--short", ref).strip()
+    lines = [f"# 職安填報系統 {head} 完整交付範圍（統一換行後 SHA-256）。verify_install.py 比對用，不要手改"]
+    for info in sorted(src.infolist(), key=lambda i: i.filename):
+        if not info.is_dir():
+            lines.append(f"{norm_hash(src.read(info))}  {info.filename}")
+    return "\n".join(lines) + "\n"
+
+
 def build_zip(ref: str, paths: list[str], dest: Path, version: str) -> None:
     raw = subprocess.run(["git", "archive", "--format=zip", ref, "--", *paths], cwd=ROOT,
                          check=True, capture_output=True).stdout
@@ -153,6 +177,7 @@ def build_zip(ref: str, paths: list[str], dest: Path, version: str) -> None:
                 problems.append(f".ps1 少了 BOM（PowerShell 5.1 會把中文讀成亂碼）：{info.filename}")
             z.writestr(info.filename, data)
         z.writestr("VERSION.txt", version)
+        z.writestr("FILES.sha256", file_list(ref))
     if problems:
         dest.unlink(missing_ok=True)
         raise SystemExit("打包中止：\n  " + "\n  ".join(problems))
@@ -285,14 +310,19 @@ def mis02(ref: str, base: str | None, am: list[str], deleted: list[str], pkg: Pa
          "部署前先備份資料庫（backup_db.py）。不可逆的變更另外說明" if db else "- 本次無資料庫異動"),
         "",
         "## 六、部署後驗證",
-        "- 開 http://<主機>:8000/health：ok=true、version 為本版、config_warnings 與上次相同或更少",
+        "- 在程式資料夾的 backend\\onprem 執行 `..\\..\\.venv\\Scripts\\python ..\\tools\\verify_install.py`："
+        f"結果「一致」＝整個程式資料夾就是 {head}（缺檔、內容不同、上一版殘留的檔都會列出）",
+        "- 開 http://<主機>:8000/health：ok=true、version 為本版、config_warnings 與上次相同或更少、schema_problems 為 0",
         "- 開 /api/whoami（登入後）：身分、角色、工地正確",
         "- 首頁看得到畫面；F12 → Network 的 .css／.js 帶新的 ?v=；主控台沒有錯誤",
         "- 本次功能：（請補具體步驟與預期結果）",
         "",
         "## 七、風險與回復",
         "- 影響範圍：（請補）",
-        "- 回復：還原上一版的程式資料夾（或疊回上一個包）並重啟 SafetyOps-Server；有資料庫異動時另從備份還原",
+        "- 回復：停 SafetyOps 排程與服務 → 程式資料夾除 .env.onprem、.venv 外換回上一版（完整包或部署前備份）→ 啟動，"
+        "/health 的 version 為上一版（步驟見部署手冊「回退到上一版」）",
+        ("- 資料庫：本版有異動，但只增不減（加表、加欄位），舊版程式可直接使用，不必還原；不可逆的異動請在此另寫（請確認）"
+         if db else "- 資料庫：本版無異動，回退不必動資料庫"),
         "",
     ]
     return "\n".join(lines)
@@ -335,6 +365,7 @@ def main() -> int:
     else:
         with zipfile.ZipFile(pkg, "w") as z:
             z.writestr("VERSION.txt", version)
+            z.writestr("FILES.sha256", file_list(args.ref))
     # MIS02 檔名帶種類，與它的包成對（舊格式 MIS02_<日期>_<commit>.md 不會被自動歸檔）
     note = OUT / f"MIS02_{kind}_{stamp}_{head}.md"
     note.write_text(mis02(args.ref, None if args.full else base, paths, deleted, pkg), encoding="utf-8")

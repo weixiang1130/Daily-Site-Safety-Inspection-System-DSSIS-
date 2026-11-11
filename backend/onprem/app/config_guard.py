@@ -6,10 +6,11 @@ serve.py 啟動前呼叫 check()：
 
 - APP_ENV 不是 development（正式、測試主機）時：
   - **危險組態拒絕啟動**：SECRET_KEY 沒設或仍是範本字、資料庫退回 SQLite、資料根目錄沒設
-  - **危險組態**另含：設了 ERP 連線卻沒有設定檔的 ERP_DB_PASS（全員查不到權限）
+  - **危險組態**另含：設了 ERP 連線卻沒有設定檔的 ERP_DB_PASS（全員查不到權限）；
+    AUTH_MODE=ad 卻沒寫 AD_DOMAIN、或 AD_DOMAIN 寫成主機名稱（本機帳號可冒用）
   - **可疑組態印警告、照常啟動**：仍連 LocalDB、只聽本機、沒有 HTTPS、AUTH_MODE 不是 ad、
     看板免登入、沒設備份、內網填報開關沒寫、主機殘留環境變數 FINOPS_PWD、
-    監視器沒設定或沒設判讀權杖
+    監視器沒設定或沒設判讀權杖、AD 模式沒寫 AD_DNS_DOMAIN、主機沒加入網域或加入的網域與 AD_DOMAIN 不同
 - 逃生開關 ALLOW_INSECURE_CONFIG=true：危險組態也照常啟動，但每次啟動都點名警告
   （試裝時打開很容易一路帶進正式環境）。
 - 判定用「不是 development」而不是「是 production」：取名 Prod、Staging、UAT 都會被檢查。
@@ -36,6 +37,45 @@ def _get(k: str) -> str:
 
 def app_env() -> str:
     return (_get("APP_ENV") or "development").lower()
+
+
+def domain_join() -> tuple[bool, str] | None:
+    """這台主機有沒有加入網域、加入哪個（NetBIOS 名稱）。查不到（非 Windows、API 失敗）回 None。
+    Windows 自動登入要靠主機向網域控制站驗證，沒加入網域的主機只認得本機帳號。"""
+    try:
+        import ctypes
+        buf, status = ctypes.c_wchar_p(), ctypes.c_int()
+        api = ctypes.windll.netapi32
+        if api.NetGetJoinInformation(None, ctypes.byref(buf), ctypes.byref(status)) != 0:
+            return None
+        name = buf.value or ""
+        api.NetApiBufferFree(buf)
+        return status.value == 3, name          # 3 = NetSetupDomainName（加入網域）；2 = 只有工作群組
+    except Exception:                            # noqa: BLE001
+        return None
+
+
+def _ad_checks(danger: list[str], warn: list[str]) -> None:
+    """AUTH_MODE=ad 的網域設定。程式在設定檔沒寫時會改讀「執行服務那個帳號」的 USERDOMAIN／USERDNSDOMAIN：
+    開發筆電是本人登入所以剛好對；正式主機由服務帳號在排程下執行，可能抓到主機名稱或抓不到。"""
+    ad = _get("AD_DOMAIN")
+    host = _get("COMPUTERNAME")
+    if not ad:
+        danger.append("AUTH_MODE=ad 但設定檔沒有 AD_DOMAIN（公司網域簡稱）：會改用執行帳號的網域，"
+                      "服務帳號在排程下可能抓到主機名稱或空值，所有人的 Windows 自動登入都會被判成「不是公司網域帳號」")
+    elif host and ad.lower() == host.lower():
+        danger.append("AD_DOMAIN 是這台主機的名稱：等於把主機的本機帳號當成公司帳號，"
+                      "本機帳號只要與員工同名就能冒用。請填公司網域簡稱")
+    if not _get("AD_DNS_DOMAIN"):
+        warn.append("AUTH_MODE=ad 但設定檔沒有 AD_DNS_DOMAIN（公司網域完整名稱）：主機群組原則不給網路登入（1385）時，"
+                    "帳密登入要改交網域控制站驗證，抓不到網域名稱就回 503")
+    joined = domain_join()
+    if joined is not None:
+        is_domain, name = joined
+        if not is_domain:
+            warn.append("這台主機沒有加入網域：Windows 自動登入與公司帳密驗證都會失敗。請資訊處把主機加入公司網域")
+        elif ad and name and name.lower() != ad.lower():
+            warn.append(f"主機加入的網域（{name}）與 AD_DOMAIN 不同：除非兩個網域有信任關係，否則公司帳號驗證不過")
 
 
 def summary() -> list[str]:
@@ -83,6 +123,8 @@ def check() -> tuple[list[str], list[str]]:
         warn.append("沒有 HTTPS（TLS_CERT_FILE／TLS_KEY_FILE）：公司帳密登入時密碼在網路上明文傳送")
     if (_get("AUTH_MODE") or "local").lower() != "ad":
         warn.append("AUTH_MODE 不是 ad：用本機帳號登入，不是公司帳號")
+    else:
+        _ad_checks(danger, warn)
     if _get("PUBLIC_DASHBOARD").lower() == "true":
         warn.append("PUBLIC_DASHBOARD=true：任何連得到這台的人不用登入就看得到看板與缺失")
     if not (_get("BACKUP_DIR") or _get("DATA_DIR")):
