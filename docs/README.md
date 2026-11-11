@@ -349,7 +349,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8010 --workers 2
 ```
 
 - `uploads/` 需掛載持久化磁碟（照片、簽名圖、產出的 PDF）
-- PDF 中文字型嵌入 `NotoSansTC-Regular.ttf`（與雲端同一支）；字型檔不在才退回 reportlab 內建的 `MSung-Light`
+- PDF 中文字型嵌入 `backend/onprem/assets/fonts/NotoSansTC-Regular.ttf`；字型檔不在才退回 reportlab 內建的 `MSung-Light`
 - 前端不依賴任何 CDN，內網離線環境也能用
 
 ### 階段二：搬回公司內網

@@ -28,17 +28,20 @@ Noto Sans TC 是壞的——實測（2026-08-19，pdf-lib 1.17.1 + @pdf-lib/font
 2. 系統本身會印出的字：檢查表項目、程式碼裡的標籤
 3. Big5 常用字（5401 字）——涵蓋現場自由輸入的絕大多數內容
 
-未收錄的字不會靜默消失：`backend/cloud/lib/font-coverage.ts` 會一併產生，
-PDF 產出時遇到收錄範圍外的字會畫成 □ 並在記錄檔留下警告，方便日後依實際
-資料擴充，而不是讓安全紀錄少一個字還沒人發現。
+未收錄的字不會靜默消失：地端（app/pdf.py）直接讀字型的字符表，缺的字逐字改用備用字型；
+雲端版則靠一併產生的 `backend/cloud/lib/font-coverage.ts`，遇到收錄範圍外的字畫成 □ 並留警告。
 
 用法
 ----
     python backend/tools/build_pdf_font.py
 
+來源
+    backend/tools/fonts-src/NotoSansTC-Regular.otf     （原始字型，只有這支工具用，不進部署包）
 產出
-    backend/cloud/assets/fonts/NotoSansTC-Regular.ttf   （約 1.7 MB）
-    backend/cloud/lib/font-coverage.ts
+    backend/onprem/assets/fonts/NotoSansTC-Regular.ttf  （約 1.7 MB，地端產 PDF 用，隨部署包交付）
+    雲端資料夾 backend/cloud/ 還在時，另外同步一份給雲端版：
+    backend/cloud/assets/fonts/NotoSansTC-Regular.ttf、backend/cloud/lib/font-coverage.ts
+    （雲端退場、資料夾刪掉後這一步自動略過，工具照常可用）
 授權沿用同目錄的 LICENSE.txt（SIL OFL 1.1），轉換與精簡不改變授權條件。
 """
 
@@ -57,9 +60,10 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont, newTable
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-FONT_DIR = ROOT / "backend/cloud/assets/fonts"
-SRC = FONT_DIR / "NotoSansTC-Regular.otf"
-DST = FONT_DIR / "NotoSansTC-Regular.ttf"
+SRC = ROOT / "backend/tools/fonts-src/NotoSansTC-Regular.otf"
+DST = ROOT / "backend/onprem/assets/fonts/NotoSansTC-Regular.ttf"
+# 雲端版的副本：資料夾還在才寫（雲端退場後整個 backend/cloud/ 會刪掉）
+CLOUD_DST = ROOT / "backend/cloud/assets/fonts/NotoSansTC-Regular.ttf"
 COVERAGE_TS = ROOT / "backend/cloud/lib/font-coverage.ts"
 
 # 曲線轉換容許誤差（字型單位）。upem 為 1000 時，1.0 在內文尺寸看不出來。
@@ -73,8 +77,10 @@ PUNCT = "　、。，；：？！（）「」『』【】《》〈〉—…～·
 # 現場回報會用到、但不在 Big5 常用字區的字（「卍字柱」是工地的構件叫法）
 EXTRA_CHARS = "卍"
 
-# 系統文字的來源：檢查表題庫、後端會印出的標籤、前端頁面上的字
-TEXT_SOURCES = ["backend/data/forms.json", "backend/cloud/lib/*.ts", "frontend/*.html"]
+# 系統文字的來源：檢查表題庫、後端會印出的標籤、前端頁面上的字。
+# 雲端的 lib 還在時一併納入（同一支字型兩邊共用）；資料夾不在時 glob 找不到檔案，自然略過
+TEXT_SOURCES = ["backend/data/forms.json", "backend/onprem/app/*.py", "frontend/*.html",
+                "backend/cloud/lib/*.ts"]
 
 
 def repertoire() -> set[str]:
@@ -210,9 +216,16 @@ def main() -> None:
     sub.populate(text="".join(sorted(chars)))
     sub.subset(font)
 
+    DST.parent.mkdir(parents=True, exist_ok=True)
     font.save(DST)
-    write_coverage(TTFont(DST))
     verify()
+    if CLOUD_DST.parent.is_dir() and COVERAGE_TS.parent.is_dir():
+        import shutil
+        shutil.copyfile(DST, CLOUD_DST)
+        write_coverage(TTFont(DST))
+        print(f"已同步雲端版副本：{CLOUD_DST.relative_to(ROOT)}")
+    else:
+        print("backend/cloud/ 不在，略過雲端版副本與 font-coverage.ts")
 
 
 if __name__ == "__main__":

@@ -141,7 +141,9 @@ def corpus(seed=20261109):
 NODE_SCRIPT = r"""
 import fs from "node:fs"; import path from "node:path"; import { pathToFileURL } from "node:url";
 const [repo, inFile, outFile] = process.argv.slice(2);
-const lib = await import(pathToFileURL(path.join(repo, "backend/cloud/lib/form-options.ts")).href);
+// 雲端的 TS 是當初搬遷的對照；雲端退場、backend/cloud/ 刪掉後就沒有這一份，只比前端 common.js
+const tsPath = path.join(repo, "backend/cloud/lib/form-options.ts");
+const lib = fs.existsSync(tsPath) ? await import(pathToFileURL(tsPath).href) : null;
 const src = fs.readFileSync(path.join(repo, "frontend/common.js"), "utf8");
 const a = src.indexOf("/* 以下規則與後端"), b = src.indexOf("/** LINE 回報的廠商對到清單");
 const fe = a >= 0 && b > a ? new Function(src.slice(a, b) + "; return { cleanVendor, reportVendor };")() : null;
@@ -149,7 +151,8 @@ const C = JSON.parse(fs.readFileSync(inFile, "utf8"));
 const wf = (x) => typeof x === "string" ? x.toWellFormed()
   : Array.isArray(x) ? x.map(wf) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, wf(v)])) : x;
 const valErr = (v) => (!v || v.length > 64) ? "len" : lib.PERSON_SEPARATOR.test(v) ? "sep" : null;
-const out = {
+const out = !lib ? { cloud: false } : {
+  cloud: true,
   cleanVendor: C.vendors.map((v) => lib.cleanVendor(v)),
   cleanPerson: C.persons.map((v) => lib.cleanPerson(v)),
   splitTrades: C.trades.map((v) => lib.splitTrades(v)),
@@ -162,11 +165,11 @@ const out = {
     const typos = lib.vendorTypos(b2, s.master, s.renames, s.confirmed);
     return { b1, b2, typos, fresh: lib.applyRenames(b2, [...s.renames, ...typos]) };
   }),
-  frontend: fe ? {
-    cleanVendor: C.vendors.map((v) => fe.cleanVendor(v)),
-    reportVendor: C.pairs.map(([v, t]) => fe.reportVendor(v, t)),
-  } : null,
 };
+out.frontend = fe ? {
+  cleanVendor: C.vendors.map((v) => fe.cleanVendor(v)),
+  reportVendor: C.pairs.map(([v, t]) => fe.reportVendor(v, t)),
+} : null;
 fs.writeFileSync(outFile, JSON.stringify(wf(out)));
 """
 
@@ -224,18 +227,25 @@ def parity():
     inputs = {"cleanVendor": C["vendors"], "cleanPerson": C["persons"], "splitTrades": C["trades"],
               "splitTasks": C["tasks"], "cleanTaskText": C["tasks"], "reportVendor": C["pairs"],
               "personValue": C["values"], "sets": list(range(len(C["sets"])))}
-    for key, xs in inputs.items():
-        diff = [(x, a, b) for x, a, b in zip(xs, ts[key], py[key]) if a != b]
-        check(len(ts[key]) == len(py[key]) and not diff, f"對雲端 {key}（{len(xs)} 筆）",
-              json.dumps(diff[:3], ensure_ascii=False)[:1500])
-    n_opts = sum(len(s["b1"]) + len(s["b2"]) for s in py["sets"])
-    n_typos = sum(len(s["typos"]) for s in py["sets"])
-    print(f"     （{len(C['sets'])} 組來源列：{n_opts} 個選項、{n_typos} 筆自動錯字合併）")
+    if ts.get("cloud"):
+        for key, xs in inputs.items():
+            diff = [(x, a, b) for x, a, b in zip(xs, ts[key], py[key]) if a != b]
+            check(len(ts[key]) == len(py[key]) and not diff, f"對雲端 {key}（{len(xs)} 筆）",
+                  json.dumps(diff[:3], ensure_ascii=False)[:1500])
+        n_opts = sum(len(s["b1"]) + len(s["b2"]) for s in py["sets"])
+        n_typos = sum(len(s["typos"]) for s in py["sets"])
+        print(f"     （{len(C['sets'])} 組來源列：{n_opts} 個選項、{n_typos} 筆自動錯字合併）")
+    else:
+        print("SKIP 對雲端比對：backend/cloud/lib/form-options.ts 不在（雲端已退場）")
+    # 地端 Python 對前端 common.js 的手抄版（看板、表單在瀏覽器拆廠商用）：這一組不靠雲端，
+    # 雲端退場後就是唯一要守住的一致性，所以算進結果（不同就 FAIL）
     if ts.get("frontend"):
         for key in ("cleanVendor", "reportVendor"):
-            bad = [x for x, a, b in zip(inputs[key], ts[key], ts["frontend"][key]) if a != b]
-            print("INFO" if not bad else "WARN", f"雲端 TS 與 frontend/common.js 的 {key}：",
-                  "一致" if not bad else f"{len(bad)} 筆不同，例如 {json.dumps(bad[:3], ensure_ascii=False)}")
+            diff = [(x, a, b) for x, a, b in zip(inputs[key], py[key], ts["frontend"][key]) if a != b]
+            check(not diff, f"地端 Python 對 frontend/common.js 的 {key}（{len(inputs[key])} 筆）",
+                  json.dumps(diff[:3], ensure_ascii=False)[:1500])
+    else:
+        check(False, "frontend/common.js 找不到 cleanVendor／reportVendor 區段（標記註解被改掉了？）")
 
 
 # 固定案例：不靠 node 也能跑（期望值取自雲端 e2e 與規則註解）

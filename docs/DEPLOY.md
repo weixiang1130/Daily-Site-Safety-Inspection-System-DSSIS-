@@ -128,8 +128,8 @@ Netlify Functions 讀的是**部署當下的環境變數快照**。
 ## 常見問題
 
 **PDF 中文變成方框？**
-確認 `netlify.toml` 的 `[functions] included_files = ["backend/cloud/assets/fonts/**"]` 存在，
-且 `backend/cloud/assets/fonts/NotoSansTC-Regular.otf` 在 repo 中。字型未打包進函式時，
+確認 `netlify.toml` 的 `[functions] included_files` 含 `backend/cloud/assets/fonts/*.ttf`，
+且 `backend/cloud/assets/fonts/NotoSansTC-Regular.ttf` 在 repo 中（原始 OTF 已移到 `backend/tools/fonts-src/`，只有字型產生工具用）。字型未打包進函式時，
 `/api/inspections/{id}/pdf` 會直接報錯而不是產生方框。
 
 **網頁英文字型跟品牌規範不一樣？**

@@ -55,9 +55,8 @@ INCLUDE = [
     "backend/cloud-runner/_bootstrap.py",
     "backend/cloud-runner/push_worklog.py",
     "backend/data/forms.json",
-    # 表單 PDF 嵌入的中文字型（app/pdf.py 讀這個位置；少了會退回 MSung-Light，字不嵌入、罕用字缺字）
-    "backend/cloud/assets/fonts/NotoSansTC-Regular.ttf",
-    "backend/cloud/assets/fonts/LICENSE.txt",
+    # 表單 PDF 嵌入的中文字型在 backend/onprem/assets/fonts/（上面 backend/onprem/ 已涵蓋；
+    # 少了會退回 MSung-Light，字不嵌入、罕用字缺字）。部署包不放 backend/cloud/ 的任何東西
     "frontend/",
     ".env.onprem.example",
     "docs/資訊處部署手冊.md",

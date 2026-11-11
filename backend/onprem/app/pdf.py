@@ -47,14 +47,15 @@ h2 = ParagraphStyle("h2", fontName=FONT, fontSize=10.5, leading=15, spaceBefore=
 # 存不存檔、存到哪由呼叫端決定（缺失改善紀錄是按需產生、不存檔）。
 # --------------------------------------------------------------------------
 def _register_form_font() -> str:
-    """表單 PDF 用雲端同一支 Noto Sans TC（嵌入、reportlab 自行子集化）。
+    """表單 PDF 用 Noto Sans TC（嵌入、reportlab 自行子集化）。字型檔在地端自己的
+    backend/onprem/assets/fonts/（2026-11-11 起不再讀 backend/cloud/ 底下那一份）。
 
     MSung-Light 是不嵌入的 CID 字型，靠看的那台電腦有沒有對應字型：實測 PyMuPDF
     整份畫成亂碼，✓ 等符號也不保證有。字型檔不在就退回 MSung-Light，PDF 照樣產得出來。
     """
     from reportlab.pdfbase.ttfonts import TTFont
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                        "cloud", "assets", "fonts", "NotoSansTC-Regular.ttf")
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "assets", "fonts", "NotoSansTC-Regular.ttf")
     try:
         pdfmetrics.registerFont(TTFont("NotoSansTC", path))
         return "NotoSansTC"
