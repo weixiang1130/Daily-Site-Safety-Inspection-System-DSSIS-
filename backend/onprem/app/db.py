@@ -159,6 +159,10 @@ class Site(Base):
     # 工地看板監視器格的預設顯示（alerts／live）。只存在地端、不隨表單同步：
     # 監視器只有地端有，board_config 則以雲端為準、每次同步整包蓋掉，放進去會被洗掉
     board_cctv_mode = Column(Unicode(8))
+    # 地端專屬的看板設定覆寫（JSON：{區塊: {"value", "base", "at"}}，見 app/site_board.py apply_local）。
+    # board_config 仍整包以雲端為準；只想改內網看板的某一區塊（例如緊急連絡人）時放這裡，
+    # 雲端沒動那一區塊就一直套用，雲端之後改了那一區塊才以雲端為準
+    board_local = Column(UnicodeText)
 
 
 class Vendor(Base):
@@ -493,6 +497,12 @@ class WorkLog(Base):
     message_id = Column(Unicode(64))       # LINE 訊息 ID，除錯對照用
     raw = Column(UnicodeText)
     fetched_at = Column(DateTime, default=datetime.now)
+    # 整理欄位（app/trade_class.py 依原文算出，寫入時自動填；原文欄不動）：
+    # 看板顯示的廠商名、判斷出的工種（「水電・消防」）、判斷依據（role／work／tasks／labor；
+    # manual＝人工校正，自動重算不動它）
+    vendor_name = Column(Unicode(64))
+    trade_class = Column(Unicode(64))
+    trade_class_by = Column(Unicode(8))
 
     __table_args__ = (
         # 看板每分鐘查「今日出工」，月工時統計依日期範圍掃
@@ -544,12 +554,39 @@ class WorklogReport(Base):
     raw = Column(UnicodeText)                # LINE 原文：解析規則改進時可整批重算（僅推送寫入）
     updated_at = Column(DateTime)            # 最後更新（UTC；同步＝雲端時間，推送＝寫入時間）
     synced_at = Column(DateTime, default=datetime.now)
+    # 整理欄位（app/trade_class.py 依原文算出，寫入時自動填；原文欄不動）：
+    # 看板顯示的廠商名、判斷出的工種（「水電・消防」）、判斷依據（role／work／tasks／labor）
+    vendor_name = Column(Unicode(64))
+    trade_class = Column(Unicode(64))
+    trade_class_by = Column(Unicode(8))
 
     __table_args__ = (
         Index("ix_worklog_reports_date", "report_date"),
         Index("ix_worklog_reports_site_date", "site_code", "report_date"),
         Index("ix_worklog_reports_message", "message_id"),
     )
+
+
+from sqlalchemy import event as _event  # noqa: E402
+
+
+def _fill_trade_class(_mapper, _conn, obj):
+    """出工回報寫入前算好整理欄位（廠商、工種），所有寫入路徑（同步、推送、看板收集）一致。
+    規則壞掉也不能擋下寫入：算不出來就留空，之後 reclassify_worklog.py 可補。"""
+    if obj.trade_class_by == "manual":          # 人工校正過的工種不重算（要恢復自動：把這欄清成 NULL）
+        return
+    try:
+        from .trade_class import classify_fields
+        trade = obj.trade_summary if isinstance(obj, WorklogReport) else obj.trade
+        for k, v in classify_fields(obj.vendor, trade, obj.tasks).items():
+            setattr(obj, k, v)
+    except Exception as e:                      # noqa: BLE001
+        print(f"[db] 工種判斷失敗（{obj.__tablename__} {getattr(obj, 'vendor', '')!r}）：{e}")
+
+
+for _cls in (WorklogReport, WorkLog):
+    _event.listen(_cls, "before_insert", _fill_trade_class)
+    _event.listen(_cls, "before_update", _fill_trade_class)
 
 
 class WorklogTrade(Base):
@@ -1041,7 +1078,7 @@ JOIN sites s ON s.id = c.site_id
     # 只有約四成回報有工種人數，且加總常不等於總人數，兩者分開看）
     "v_worklog_daily": """
 SELECT r.site_code, r.report_date, r.building, r.vendor, r.headcount, r.trade_summary,
-       r.supervisor, r.tasks,
+       r.supervisor, r.tasks, r.vendor_name, r.trade_class,
        (SELECT COUNT(*) FROM worklog_trades t WHERE t.report_id = r.id) AS trade_rows,
        (SELECT SUM(t.headcount) FROM worklog_trades t WHERE t.report_id = r.id) AS trade_headcount
 FROM worklog_reports r

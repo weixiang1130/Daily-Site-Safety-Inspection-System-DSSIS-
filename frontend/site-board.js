@@ -70,6 +70,7 @@ let lastContactSig = '';      // 聯絡人資料指紋；資料變了才把筆�
 let hzLayout = null;          // 危害分頁結果 {key, pages:[[索引…]…]}；資料或卡片尺寸變了才重算
 let hzHoldUntil = 0;          // 手動翻頁後暫停自動換頁到這個時間（毫秒）
 let wfHoldUntil = 0, contactHoldUntil = 0;   // 出工表、聯絡人按「‹ ›」後同樣暫停
+let lastPageTick = Date.now();               // 上一次輪播計時的時間：用來算「下一次真的換頁」還有多久
 const HZ_HOLD_MS = 30000;     // 手動翻頁後停留多久才恢復自動換頁
 let lastLaterHtml = null;     // 「之後」兩個時段的上次內容；沒變就不動 DOM
 let lastTickerSig = null;     // 跑馬燈內容指紋：沒變就不重建（重建會讓捲動從頭開始）
@@ -122,6 +123,7 @@ let WALL = false, WALL_KEY = '', POLL = POLL_MS;
   setInterval(tick, 1000);
   setInterval(() => {
     const now = Date.now();
+    lastPageTick = now;
     if (now >= contactHoldUntil) contactPage++;
     if (now >= wfHoldUntil) wfPage++;
     if (Date.now() >= hzHoldUntil) hzPage++;   // 剛手動翻過就先停在那一頁
@@ -183,6 +185,13 @@ function showPager(id, pages) {
   if (el) el.hidden = !(pages > 1);
 }
 const mod = (n, m) => ((n % m) + m) % m;
+/** 距離下一次自動換頁還有多久：輪播每 PAGE_MS 計時一次，暫停期間（holdUntil 之前）的計時不換頁 */
+function msToNextFlip(holdUntil) {
+  const now = Date.now();
+  let next = lastPageTick + PAGE_MS;
+  if (holdUntil > next) next += Math.ceil((holdUntil - next) / PAGE_MS) * PAGE_MS;
+  return Math.max(1000, next - now);
+}
 
 // ---------------------------------------------------------------------------
 // 監視器初判（地端 /api/cctv-hazards/alerts）。
@@ -805,10 +814,10 @@ function renderContacts() {
   // 只在頁碼變了才重畫，資料輪詢重畫內容時進度不會被打斷重來
   const cp = document.getElementById('contactPage');
   const tickSig = `${pg}/${pages}`;
-  // 手動翻頁後要停較久：進度條照實際停留時間跑，才不會填滿後卻沒換頁
+  // 進度格照「下一次真的換頁」的時間跑：手動翻頁後要等暫停結束、再到下一次輪播計時才換頁
   if (cp._tick !== tickSig) {
     cp._tick = tickSig;
-    progressTicks(cp, pages, pg, Math.max(PAGE_MS, contactHoldUntil - Date.now()));
+    progressTicks(cp, pages, pg, msToNextFlip(contactHoldUntil));
   }
   // 牆面 overflow:hidden：放不下就少放一筆重畫（同出工表）；手機版卡片高度
   // 跟著內容長，不會溢出，也就不會縮
@@ -1117,7 +1126,7 @@ function renderHeadcountCard(w) {
     <div class="bar-track"><div class="bar-fill" style="width:${(g.headcount / sum * 100).toFixed(1)}%"></div></div></div>`).join('');
 }
 
-const TRADE_BY = { role: '人員職稱', work: '回報的工項', tasks: '施作項目', labor: '班別（未寫施作項目）' };
+const TRADE_BY = { role: '人員職稱', work: '回報的工項', tasks: '施作項目', labor: '班別（未寫施作項目）', manual: '人工校正' };
 
 function renderWorkforce() {
   const w = DATA.worklog;
@@ -1149,9 +1158,12 @@ function renderWorkforce() {
     const c = reportVendor(r.vendor, r.trade);
     const work = c.work === '未標示廠商' ? '' : c.work;
     const raw = [work && !(c.trade || '').includes(work) ? work : '', c.trade].filter(Boolean).join('・');
-    const k = tradeClass(r.vendor, r.trade, r.tasks);
+    // 地端的列已帶寫入時算好的工種（含人工校正）；雲端看板沒有這兩欄才在瀏覽器判
+    const k = r.trade_class !== undefined
+      ? { cats: r.trade_class ? String(r.trade_class).split('・') : [], by: r.trade_class_by }
+      : tradeClass(r.vendor, r.trade, r.tasks);
     const shown = k.cats.join('・') || raw;
-    const tip = k.cats.length ? `${shown}（依${TRADE_BY[k.by]}判斷）${raw ? '\n回報寫法：' + raw : ''}` : raw;
+    const tip = k.cats.length ? `${shown}（${k.by === 'manual' ? '人工校正' : '依' + (TRADE_BY[k.by] || '規則') + '判斷'}）${raw ? '\n回報寫法：' + raw : ''}` : raw;
     return `<tr>
     <td title="${esc(r.vendor)}">${esc(c.vendor || (c.work ? '未標示廠商' : r.vendor))}</td>
     <td title="${esc(tip)}"><div class="clamp2">${esc(shown || '—')}</div></td>

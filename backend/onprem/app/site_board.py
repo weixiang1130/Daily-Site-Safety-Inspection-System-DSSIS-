@@ -88,12 +88,71 @@ def validate_config(value):
     return out
 
 
+# ---------------------------------------------------------------------------
+# 地端覆寫（sites.board_local）：只改內網看板的某一區塊，不動雲端那份
+#
+# board_config 每次同步整包以雲端為準。直接改地端的 board_config 會在下次同步被洗掉；
+# 用「整份設定誰的時間新」來擋也不行——雲端只要改了別的區塊（公告），就會連同它那份舊的
+# 聯絡人一起蓋回來。所以覆寫另外存、分區塊，並記下覆寫當時雲端那一區塊的內容（base）：
+#   雲端那一區塊仍等於 base（雲端沒動過它）→ 套用覆寫
+#   雲端那一區塊已不同（雲端後來改了它）    → 以雲端為準，覆寫在下次同步時清掉
+# 不比時間，所以與主機時區無關。
+# ---------------------------------------------------------------------------
+LOCAL_SECTIONS = ("contacts", "schedule", "announcements", "safety")
+_DEFAULTS = {"contacts": [], "schedule": [], "announcements": [],
+             "safety": {"start_date": "", "base_days": ""}}
+
+
+def _same(a, b) -> bool:
+    return json.dumps(a, ensure_ascii=False, sort_keys=True) == json.dumps(b, ensure_ascii=False, sort_keys=True)
+
+
+def load_config(raw) -> dict:
+    """board_config（JSON 字串或 dict）→ 補齊各區塊預設值的 dict。壞掉的 JSON 當空設定。"""
+    try:
+        config = json.loads(raw) if isinstance(raw, str) and raw else dict(raw or {})
+    except (ValueError, TypeError):
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    for key, default in _DEFAULTS.items():
+        config.setdefault(key, json.loads(json.dumps(default)))
+    return config
+
+
+def load_local(raw) -> dict:
+    try:
+        local = json.loads(raw) if raw else {}
+    except (ValueError, TypeError):
+        return {}
+    return {k: v for k, v in local.items()
+            if k in LOCAL_SECTIONS and isinstance(v, dict) and "value" in v} if isinstance(local, dict) else {}
+
+
+def apply_local(config: dict, board_local) -> list:
+    """把還有效的地端覆寫套進 config（就地改），回傳套用了哪些區塊。"""
+    applied = []
+    for section, item in load_local(board_local).items():
+        if _same(config.get(section), item.get("base")):
+            config[section] = item["value"]
+            applied.append(section)
+    return applied
+
+
+def prune_local(cloud_config, board_local):
+    """同步後整理：雲端已改過的區塊，覆寫作廢。回傳新的 board_local（沒有剩下的就 None）。"""
+    local = load_local(board_local)
+    if not local:
+        return None
+    config = load_config(cloud_config)
+    keep = {s: item for s, item in local.items() if _same(config.get(s), item.get("base"))}
+    return json.dumps(keep, ensure_ascii=False) if keep else None
+
+
 def board_payload(site):
-    config = json.loads(site.board_config) if site.board_config else {}
-    config.setdefault("contacts", [])
-    config.setdefault("schedule", [])
-    config.setdefault("announcements", [])
-    config.setdefault("safety", {"start_date": "", "base_days": ""})
+    config = load_config(site.board_config)
+    local_sections = apply_local(config, getattr(site, "board_local", None))
     return {"site_id": site.id, "site_code": site.code, "site_name": site.name,
             "revision": site.board_revision or 0, "config": config,
+            "local_sections": local_sections,          # 這些區塊目前顯示的是地端覆寫
             "cctv_mode": site.board_cctv_mode or "alerts"}

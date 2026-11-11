@@ -47,6 +47,8 @@ INCLUDE = [
     "backend/tools/verify_install.py",
     "backend/tools/push_worklog_onprem.py",
     "backend/tools/migrate_cloud.py",
+    "backend/tools/reclassify_worklog.py",
+    "backend/tools/board_local.py",
     "backend/tools/cctv_review.py",
     "backend/tools/cctv_review_prompt.md",
     "backend/tools/make_deploy_package.py",

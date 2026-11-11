@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from .db import (SessionLocal, Site, WorklogReject, WorklogReport, WorklogTrade,
                  WorklogTradeAlias)
 from .deps import get_db, need_forms_onprem, need_login
+from .trade_class import BY_LABEL
 
 router = APIRouter()
 
@@ -576,17 +577,20 @@ def worklog_export(request: Request, db: Session = Depends(get_db)):
             q = q.filter(WorklogReport.site_code == site)
         q = q.order_by(WorklogReport.site_code, WorklogReport.report_date,
                        WorklogReport.building, WorklogReport.vendor)
-        header = ["工地代碼", "工地", "日期", "棟別", "廠商", "工項", "總人數", "工種摘要", "作業主管",
-                  "施作項目", "回報人", "回報時間", "LINE訊息ID", "廠商原文",
+        # 「工種」是寫入時依 app/trade_class.py 判斷存下的（看板同一套規則）；「工種摘要」是回報原寫法
+        header = ["工地代碼", "工地", "日期", "棟別", "廠商", "工種", "工項", "總人數", "工種摘要", "作業主管",
+                  "施作項目", "回報人", "回報時間", "LINE訊息ID", "廠商原文", "工種判斷依據",
                   *(["原文"] if with_raw else [])]
         out = []
         for r, name in q.all():
             c = report_vendor(r.vendor, r.trade_summary)
             v = _field(c, "vendor", 0)
             out.append([r.site_code, name or r.site_code, _d(r.report_date), r.building,
-                        v if v is not None else r.vendor, _field(c, "work", 1), r.headcount,
+                        r.vendor_name or (v if v is not None else r.vendor), r.trade_class,
+                        _field(c, "work", 1), r.headcount,
                         _field(c, "trade", 2), r.supervisor, r.tasks, r.reporter,
                         _fmt_min(r.reported_at), r.message_id, r.vendor,
+                        BY_LABEL.get(r.trade_class_by or "", ""),
                         *([r.raw] if with_raw else [])])
         return _csv_response(f"出工回報_{tag}.csv", f"worklog_reports_{tag}.csv", header, out)
 

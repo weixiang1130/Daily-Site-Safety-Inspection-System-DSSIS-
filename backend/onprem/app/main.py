@@ -35,7 +35,7 @@ from .auth import (AD_DOMAIN, AUTH_MODE, LOGIN_FAILED_MSG, SECRET_KEY, LoginErro
 from .hazard import (LEVEL_LABEL, level_of, station_level,  # noqa: E402
                      heat_index_c)
 from .heat_guidance import heat_guidance
-from .cold_guidance import cold_guidance  # noqa: E402
+from .cold_guidance import YELLOW as COLD_AT, cold_guidance  # noqa: E402
 from .noise_guidance import noise_guidance, period_alarms
 from .work_hazards import guide_of, hazards_of
 from . import cctv, cctv_hazards
@@ -306,6 +306,8 @@ def save_site_board(site_id: int, request: Request, payload: dict = Body(...),
     changed = db.query(Site).filter(Site.id == site_id,
         func.coalesce(Site.board_revision, 0) == revision).update({
         Site.board_config: json.dumps(config, ensure_ascii=False),
+        # 這一頁載入的內容已含地端覆寫，存檔後就是正式設定：覆寫功成身退
+        Site.board_local: None,
         Site.board_revision: revision + 1}, synchronize_session=False)
     if not changed:
         db.rollback()
@@ -366,6 +368,8 @@ def worklog_section(db: Session, today: date):
             "building": w.building, "vendor": w.vendor, "trade": w.trade,
             "headcount": w.headcount, "supervisor": w.supervisor,
             "tasks": w.tasks,
+            # 寫入時算好的工種（app/trade_class.py）；前端有這兩欄就不自己再判一次
+            "trade_class": w.trade_class, "trade_class_by": w.trade_class_by,
             "reported_at": (w.reported_at.isoformat(timespec="minutes")
                             if w.reported_at else None),
         } for w in wl],
@@ -1351,13 +1355,19 @@ def environment_snapshot(db: Session, site_by_id: dict = None,
                 st["site_code"] = site_obj.code
 
     # 低溫提醒的「連續 24 小時」條件要近 24 小時的氣溫（只有氣溫，一個測站一天約百筆）
+    # 只有現值到低溫門檻的測站才查（一年沒幾天），其餘時候每次看板輪詢不多這一次查詢
     temp_hist: dict = {}
-    if stations:
-        for dev, at, val in (db.query(DeviceReading.device_id, DeviceReading.reading_at, DeviceReading.value_num)
-                             .filter(DeviceReading.device_type == "env",
-                                     DeviceReading.metric == "temperature",
-                                     DeviceReading.device_id.in_(list(stations)),
-                                     DeviceReading.reading_at >= datetime.now() - timedelta(hours=24))):
+    cold_now = [st for st in stations.values()
+                if st["metrics"].get("temperature") is not None and st["metrics"]["temperature"] <= COLD_AT]
+    if cold_now:
+        q = (db.query(DeviceReading.device_id, DeviceReading.reading_at, DeviceReading.value_num)
+             .filter(DeviceReading.device_type == "env", DeviceReading.metric == "temperature",
+                     DeviceReading.device_id.in_([st["device_id"] for st in cold_now]),
+                     DeviceReading.reading_at >= datetime.now() - timedelta(hours=24)))
+        raw_codes = {r.site_code for r in env_rows if r.device_id in {st["device_id"] for st in cold_now}}
+        if raw_codes and None not in raw_codes:        # 索引是 (site_code, device_type, reading_at)
+            q = q.filter(DeviceReading.site_code.in_(list(raw_codes)))
+        for dev, at, val in q:
             if val is not None:
                 temp_hist.setdefault(dev, []).append((at, float(val)))
 

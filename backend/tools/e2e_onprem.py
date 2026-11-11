@@ -462,6 +462,13 @@ def s02_worklog_push():
             {"site_code": "BD04", "report_date": "2026-10-29", "vendor": "乙營造13人", "message_id": "m3", "building": ""},
         ]}, H)
     ok("推送出工", lambda: r.status == 200, r)
+    # 寫入時自動算整理欄位（app/trade_class.py）：人員職稱優先於廠商名後面的工項、只寫施作項目的照關鍵字
+    wl = {x["message_id"]: x for x in q("SELECT message_id, vendor_name, trade_class, trade_class_by "
+                                       "FROM worklog_reports WHERE message_id IN ('m1','m2','m3')")}
+    ok("出工整理欄位自動填", lambda: (g(wl.get("m1"), "vendor_name"), g(wl.get("m1"), "trade_class"),
+                                g(wl.get("m2"), "trade_class"), g(wl.get("m3"), "vendor_name"),
+                                g(wl.get("m3"), "trade_class_by"))
+       == ("甲工程", "水電", "測量放樣", "乙營造", "role"), lambda: wl)
     r = call("GET", f"/api/form-options?site_id={site}")
     ok("推送後清單已建立", lambda: osome(g(r.data, "vendor"), lambda o: g(o, "value") == "甲工程")
        and some(g(r.data, "vendor"), lambda o: g(o, "value") == "乙營造"), lambda: g(r.data, "vendor"))

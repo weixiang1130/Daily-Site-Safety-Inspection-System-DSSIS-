@@ -592,6 +592,7 @@ def placeholder_user(w: Writer) -> int:
 
 
 def migrate_rows(w: Writer, data: dict) -> None:
+    from app.trade_class import classify_fields   # 已在 main() 載入設定之後才 import
     pm = w.pm
     lower = lambda s: (s or "").lower()   # noqa: E731  sites/vendors/users 的唯一鍵是不分大小寫定序
 
@@ -828,7 +829,9 @@ def migrate_rows(w: Writer, data: dict) -> None:
             "headcount": r.get("headcount"), "trade_summary": r.get("trade_summary"),
             "supervisor": r.get("supervisor"), "tasks": r.get("tasks"), "reported_at": r.get("reported_at"),
             "message_id": r.get("message_id"), "reporter": r.get("reporter"), "raw": r.get("raw"),
-            "updated_at": r.get("updated_at"), "synced_at": datetime.now()})
+            "updated_at": r.get("updated_at"), "synced_at": datetime.now(),
+            # 整理欄位（廠商、工種）：這裡是 Core 寫入，不經 ORM 的自動填寫，要自己算
+            **classify_fields(r.get("vendor") or "", r.get("trade_summary"), r.get("tasks"))})
         w.keep_extra("worklog_reports", r, r["id"])
     w.delete_children("worklog_trades", "report_id", list(m.values()))
     merged = {}

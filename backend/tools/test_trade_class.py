@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""工種判斷（frontend/common.js 的 tradeClass）固定案例測試。
+"""工種判斷固定案例測試：前端 frontend/common.js 的 tradeClass 與後端 app/trade_class.py 兩份都測。
 
 看板「本日出工」的工種欄由 tradeClass 判斷：人員職稱 → 回報的工項 → 施作項目關鍵字。
 規則表（TRADE_RULES）有先後順序，改一條可能讓別的案例跑掉，所以改規則後跑這支。
 案例取自真實回報的寫法型態，廠商名一律虛構（公開版控）。
 
 用法：python backend/tools/test_trade_class.py
-需要 node（找法同 test_form_options.py：NODE_EXE、PATH、%TEMP%\\sot2\\node.exe）；找不到就跳過、結束碼 0。
+需要 node（找法同 test_form_options.py：NODE_EXE、PATH、%TEMP%\\sot2\\node.exe）；找不到算失敗（結束碼 1；兩份規則的一致性沒驗到），加 --backend-only 才只測後端。
 全過結束碼 0；有失敗列出並回 1。
 """
 from __future__ import annotations
@@ -43,6 +43,15 @@ CASES = [
     ("辛工程", "", "A棟2樓止水墩施作", ["防水"]),
     ("壬移工", "", "", ["通用人力"]),                        # 只寫班別、沒寫施作項目
     ("癸點工", "", "B1F鋼筋綁紮", ["鋼筋"]),                 # 班別有寫做什麼就照做的事
+    ("丙工程", "", "5F牆雙面封模、鎖固", ["模板"]),
+    ("丁工程", "", "A棟4FL升架", ["鷹架"]),
+    ("戊工程", "", "A棟2F穿線", ["水電"]),
+    ("己工程", "", "4F鋼線網舖設", ["鋼筋"]),               # 鋼線網是鋼筋，不是防火披覆的鋼網
+    ("庚工程", "", "防颱作業", ["防颱整備"]),
+    ("辛工程", "", "A棟3FL柱牆 、A棟5F放樣", ["模板"]),      # 頓號前有空白：片段要先去空白再比
+    ("壬工程", "", "B棟2F緊結鎖固", ["模板"]),
+    ("癸工程", "", "A棟3F柱牆支撐鎖固", ["模板"]),
+    ("甲工程", "", "B區 #8 柱腳鎖固", []),                   # 「鎖固」本身不代表模板（鋼構、鷹架也鎖固）
     ("甲工程", "本籍工7", "主樓進料", []),                    # 判斷不出來：畫面退回原文
     ("乙工程", "", "", []),
 ]
@@ -68,11 +77,34 @@ def find_node():
     return None
 
 
+def run_python() -> list:
+    sys.path.insert(0, os.path.join(REPO, "backend", "onprem"))
+    os.environ.setdefault("SAFETYOPS_NO_ENV_FILE", "1")
+    from app.trade_class import trade_class
+    return [trade_class(v, t, k)["cats"] for v, t, k, _ in CASES]
+
+
+def report(label: str, got: list) -> int:
+    fails = 0
+    for (v, t, k, want), cats in zip(CASES, got):
+        ok = cats == want
+        fails += not ok
+        print(("PASS " if ok else "FAIL ") + f"[{label}] {v}｜{t or '（空）'}｜{k or '（空）'} → {'・'.join(cats) or '（未判定）'}"
+              + ("" if ok else f"（預期 {'・'.join(want) or '（未判定）'}）"))
+    return fails
+
+
 def main() -> None:
+    fails = report("後端", run_python())
+    total = len(CASES)
     node = find_node()
-    if not node:
-        print("SKIP 找不到 node（設定 NODE_EXE）")
-        sys.exit(0)
+    only_backend = "--backend-only" in sys.argv
+    if not node or only_backend:
+        # 兩份規則的一致性只靠這支把關：沒測到前端不能算通過，除非明講只測後端
+        print("SKIP 前端：" + ("--backend-only" if only_backend
+                              else "找不到 node（設定 NODE_EXE，或加 --backend-only 只測後端）"))
+        print(f"summary: {total - fails} pass, {fails} fail" + ("" if only_backend else "；前端未測，視為失敗"))
+        sys.exit(1 if fails or not only_backend else 0)
     with tempfile.TemporaryDirectory() as tmp:
         js, inp, outp = (os.path.join(tmp, n) for n in ("run.mjs", "in.json", "out.json"))
         with open(js, "w", encoding="utf-8") as f:
@@ -86,13 +118,9 @@ def main() -> None:
             sys.exit(1)
         with open(outp, encoding="utf-8") as f:
             got = json.load(f)
-    fails = 0
-    for (v, t, k, want), cats in zip(CASES, got):
-        ok = cats == want
-        fails += not ok
-        print(("PASS " if ok else "FAIL ") + f"{v}｜{t or '（空）'}｜{k or '（空）'} → {'・'.join(cats) or '（未判定）'}"
-              + ("" if ok else f"（預期 {'・'.join(want) or '（未判定）'}）"))
-    print(f"summary: {len(CASES) - fails} pass, {fails} fail")
+    fails += report("前端", got)
+    total += len(CASES)
+    print(f"summary: {total - fails} pass, {fails} fail")
     sys.exit(1 if fails else 0)
 
 
