@@ -12,7 +12,10 @@
 輸出到工作資料夾的 交付_資訊處/（repo 外面，repo 只放可公開的東西；--out 可改）：
     SafetyOps_完整包_<日期>_<commit>.zip
     SafetyOps_差異包_<基準>_<commit>.zip
-    MIS02_<種類>_<日期>_<commit>.md ← 草稿（與同種類的包成對）：二、五、七 要人工補，其餘自動帶
+    MIS02_<種類>_<日期>_<commit>.md ← 草稿（與同種類的包成對）：二、五、七 要人工補，其餘自動帶。
+        重打包時沿用上一份（還沒送出、同種類；差異包要同基準）補寫過的二、四、五、七與六的本次功能，
+        一、三與通用驗證重新產生；上一版之後的提交、設定鍵與 db.py 的變動會標「待補」「待確認」，
+        送出前要清光（搜尋 待補、待確認、請補、請改寫 都沒有才算好）
 
 用法：
     python backend/tools/make_deploy_package.py --full                     # 第一次：完整包（HEAD）
@@ -334,6 +337,149 @@ def mis02(ref: str, base: str | None, am: list[str], deleted: list[str], pkg: Pa
     return "\n".join(lines)
 
 
+# ---- 重打包時沿用上一份 MIS02 人工補寫的段落 ----
+_SEC_NO = "一二三四五六七"
+_HINTS = ("請改寫成使用者看得懂的說明", "（請補")    # 產生器自己留的提示：還在＝那一段沒補過
+_FEATURE = "- 本次功能"                             # 六：這一行以前是通用驗證（每版重新產生），以後是人工補的
+DRAFT_STATUS = "草稿（二、五、七要人工補）"
+
+
+def _sections(text: str) -> dict | None:
+    """MIS02 拆成 {前, 一…七}。章節不齊或順序不對回 None（結構被改過，不能自動沿用）。"""
+    parts = re.split(r"(?m)^(?=## )", text)
+    if len(parts) != 8 or any(not p.startswith(f"## {n}、") for n, p in zip(_SEC_NO, parts[1:])):
+        return None
+    return dict(zip("前" + _SEC_NO, parts))
+
+
+def _feature_split(sec: str) -> tuple[str, str] | None:
+    lines = sec.splitlines(keepends=True)
+    i = next((i for i, ln in enumerate(lines) if ln.startswith(_FEATURE)), None)
+    return None if i is None else ("".join(lines[:i]), "".join(lines[i:]))
+
+
+def previous_note(kind: str, base: str | None, note: Path) -> Path | None:
+    """還沒送出的同種類 MIS02（含同版重打時即將被覆蓋的那一份）。差異包要基準相同才算——
+    基準不同時「相對於基準改了什麼」整個不一樣，沿用反而誤導。"""
+    cands = []
+    for p in OUT.glob(f"MIS02_{kind}_*.md"):
+        if not _MIS_RX.match(p.name):
+            continue
+        if base:
+            m = re.search(r"(?m)^- 版本：差異包，基準 (\S+) → ", p.read_text(encoding="utf-8"))
+            if not m or m.group(1) != base:
+                continue
+        cands.append(p)
+    if note in cands:
+        return note
+    return max(cands, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def carry_over(fresh: str, prev: Path, ref: str) -> tuple[str, str, bool]:
+    """把上一份 MIS02 人工補寫的段落帶進新草稿。回（內容、給人看的一句狀態、有沒有帶不過來的人工內容）。
+
+    重打包會重新產生 MIS02，補寫過的內容不帶過來就得每次重補（2026-11-11 一天重打六次）。
+    - 一、三與六的通用驗證一律重新產生（版本、檔數、檔案清單每版不同）
+    - 二、四、五、七整段（含標題列）、六從「本次功能」起：補寫過就沿用；
+      還留著產生器的提示或與新草稿相同＝沒補過，用新草稿。例外是同一版重打：與新草稿不同就一定是人工改過，
+      提示還留著（補到一半）也沿用，不能蓋掉。不同版時補到一半的段落會重新產生，原文留在歸檔的那一份
+    - 沿用的內容可能已經過時，**不能看起來像對過了**：檔頭註明沿用自哪一份；上一版之後的提交列在二的
+      「待補」；設定範本的鍵、app/db.py 在兩版之間有變時，在四、五加「待確認」。送出前這些記號要清光
+    """
+    old_head = _MIS_RX.match(prev.name).group(2)
+    old, new = _sections(prev.read_text(encoding="utf-8")), _sections(fresh)
+    if old is None or new is None:
+        return fresh, f"{DRAFT_STATUS}；`{prev.name}` 的章節結構改過，無法自動沿用", True
+
+    def hinted(text: str) -> bool:
+        # 「> 」開頭的是待補／待確認記號（裡面有 commit 標題），不算產生器的提示
+        return any(h in ln for ln in text.splitlines() if not ln.startswith(">") for h in _HINTS)
+
+    try:
+        same = git("rev-parse", old_head).strip() == git("rev-parse", ref).strip()
+    except subprocess.CalledProcessError:
+        same = False
+
+    def manual(o: str, f: str) -> bool:
+        # 同一版重打：新草稿就是上一份的原始草稿，只要不一樣就是人工改過——提示還留著（補到一半）也要沿用，
+        # 否則會被直接蓋掉。不同版：未補的段落本來就會不一樣（commit 清單不同），只能靠提示判斷
+        return o.strip() != f.strip() and (same or not hinted(o))
+
+    kept, carried, lost = dict(new), [], False
+    for n in "二四五七":
+        if manual(old[n], new[n]):
+            kept[n] = old[n]
+            carried.append(n)
+    o6, n6 = _feature_split(old["六"]), _feature_split(new["六"])
+    if o6 is None:
+        lost = old["六"].strip() != new["六"].strip()       # 找不到「本次功能」那一行：整段改過，帶不過來
+    elif manual(o6[1], n6[1]):
+        kept["六"] = n6[0] + o6[1]
+        carried.append("六")
+    if not carried:
+        return fresh, DRAFT_STATUS + ("；上一份的第六節結構改過，無法自動沿用" if lost else ""), lost
+    carried.sort(key=_SEC_NO.index)
+
+    # 上一版之後多了什麼：新提交、設定鍵、資料庫結構
+    log, add, rem, db, known = [], [], [], False, True
+    try:
+        git("merge-base", "--is-ancestor", old_head, ref)
+        log = git("log", "--format=- %s（%h）", f"{old_head}..{ref}", "--", *INCLUDE).strip().splitlines()
+        ko, kn = env_keys(old_head), env_keys(ref)
+        add, rem = [k for k in kn if k not in ko], [k for k in ko if k not in kn]
+        db = bool(git("diff", "--name-only", f"{old_head}..{ref}", "--", "backend/onprem/app/db.py").strip())
+    except subprocess.CalledProcessError:
+        known = False                                       # 上一版不在這一版的歷史上（或 commit 已不存在）
+
+    def append(n: str, block: list[str]) -> None:
+        kept[n] = kept[n].rstrip("\n") + "\n\n" + "\n".join(block) + "\n"
+
+    marks = 0
+    if log and "二" in carried:
+        append("二", [f"> **待補（{old_head} 之後新增 {len(log)} 個提交；併入上面的說明後刪掉這一段）**",
+                      *[f"> {ln}" for ln in log]])
+        marks += 1
+    if (add or rem) and "四" in carried:
+        what = "；".join(x for x in ("新增 " + "、".join(f"`{k}`" for k in add) if add else "",
+                                    "刪除 " + "、".join(f"`{k}`" for k in rem) if rem else "") if x)
+        append("四", [f"> **待確認（設定範本的鍵在 {old_head} 之後有變：{what}；對過這一段後刪掉本行）**"])
+        marks += 1
+    if db and "五" in carried:
+        append("五", [f"> **待確認（app/db.py 在 {old_head} 之後有異動；對過這一段的資料表與欄位說明後刪掉本行）**"])
+        marks += 1
+
+    names = "、".join(carried)
+    # 還要人工補的：沒沿用到的二、五、七，以及沿用了但提示還留著（補到一半）的
+    missing = "、".join(n for n in _SEC_NO if (n in "二五七" and n not in carried) or (n in carried and hinted(kept[n])))
+    if not known:
+        todo = f"**待確認：{old_head} 不在這一版的歷史上，列不出兩版之間的差別，沿用的段落要整份對過。**"
+    elif log:
+        todo = (f"{old_head} 之後新增 {len(log)} 個提交：標「待補」「待確認」的地方（{marks} 處）要處理，"
+                "六的本次功能與七也要對過有沒有要加的。")
+    elif same:
+        todo = f"與上一份同一版（{old_head}），沒有新的提交。"
+    else:
+        todo = f"{old_head} 之後交付範圍內沒有新的提交。"
+    head_note = (f"> 沿用 `{prev.name}` 補寫的 {names}，其餘自動重新產生。{todo}"
+                 + (f"**{missing} 仍要人工補寫。**" if missing else "")
+                 + "送出前勾選「一、更新標的」的環境（測試／正式），並刪掉本行。")
+    pre = kept["前"].splitlines()
+    kept["前"] = "\n".join(head_note if ln.startswith("> ") else ln for ln in pre)
+    text = "\n\n".join(kept[k].strip("\n") for k in "前" + _SEC_NO) + "\n"
+    status = f"沿用 {prev.name} 補寫的 {names}"
+    if not known:
+        status += "；列不出兩版差別，要整份對過"
+    elif log:
+        status += f"；{old_head} 之後新增 {len(log)} 個提交，待補／待確認 {marks} 處"
+    else:
+        status += "；同一版，沒有新的提交" if same else f"；{old_head} 之後交付範圍內沒有新的提交"
+    if missing:
+        status += f"；{missing} 仍要人工補"
+    if lost:
+        status += "；上一份的第六節結構改過，沒帶過來"
+    return text, status, lost
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="打交付資訊處的部署包")
     g = ap.add_mutually_exclusive_group(required=True)
@@ -374,12 +520,23 @@ def main() -> int:
             z.writestr("FILES.sha256", file_list(args.ref))
     # MIS02 檔名帶種類，與它的包成對（舊格式 MIS02_<日期>_<commit>.md 不會被自動歸檔）
     note = OUT / f"MIS02_{kind}_{stamp}_{head}.md"
-    note.write_text(mis02(args.ref, None if args.full else base, paths, deleted, pkg), encoding="utf-8")
+    text, status = mis02(args.ref, None if args.full else base, paths, deleted, pkg), DRAFT_STATUS
+    # 先讀上一份再寫：同版重打時上一份就是即將被覆蓋的這個檔
+    prev = previous_note(kind, None if args.full else base, note)
+    if prev is not None:
+        text, status, lost = carry_over(text, prev, args.ref)
+        if lost and prev == note:
+            # 同版重打又帶不過來：原檔先移進歸檔，不能直接蓋掉人工補寫的內容
+            saved = _to_archive(prev, _ledger().parent)
+            _write_ledger([f"| {saved} | {_desc(kind, stamp if args.full else base, head)} | "
+                           f"同版重打，補寫內容無法自動沿用，原檔另存（{datetime.now():%Y-%m-%d}） |"])
+            status += f"；原檔另存為 已交付歸檔/{saved}"
+    note.write_text(text, encoding="utf-8")
     supersede(kind, pkg, note, head, args.why or "")
     print(f"{kind}：{pkg.name}（{len(paths)} 個檔案，{pkg.stat().st_size / 1048576:.1f} MB）")
     if deleted:
         print(f"刪除 {len(deleted)} 個檔案，已寫進 MIS02")
-    print(f"MIS02 草稿：{note.name}")
+    print(f"MIS02：{note.name}——{status}")
     print(f"資料夾：{OUT}")
     return 0
 
