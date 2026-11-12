@@ -1230,6 +1230,116 @@ def s16_cctv_review():
         pass
 
 
+def s18_cctv_library():
+    """危害資料庫（/api/cctv-hazards/library）：累積的判讀依「同一處」整理、只算最新判讀、
+    查核以處計、標出還在不在、可匯出。"""
+    names = ["危害資料庫：同畫面同類別框重疊算一處、不重疊另算一處", "危害資料庫：被重判取代的舊版判讀不計",
+             "危害資料庫：查核以處計（取最近一次查核、查核後又看到幾次）、可依查核結果篩選",
+             "危害資料庫：關鍵字與嚴重度篩選", "危害資料庫：期間只篩看到的處、處編號不變、日期格式錯 400",
+             "危害資料庫：持續中／已不見與篩選、排序", "危害資料庫：未登入 401",
+             "危害資料庫：匯出 CSV（一次一列、含該處狀態與查核說明）", "危害資料庫：匯出要登入",
+             "危害資料庫：確認屬實後帶出缺失單號與狀態、可依屬實篩選"]
+    if raw_call("GET", "/api/cctv-hazards/library", sess=ADMIN).status == 404:
+        for n in names:
+            skip(n, "這台沒有設 CCTV_SNAP_SOURCES（測試站 run_test_server.cmd 有設）")
+        return
+    site = os.environ.get("E2E_CCTV_SITE", "BD04")
+    now = datetime.now().replace(microsecond=0)
+    yday = now - timedelta(days=1)
+
+    def snap(at):
+        ex("INSERT INTO cctv_snapshots (site_code, camera, camera_label, slot, taken_at, file_path, created_at) "
+           "VALUES (?, 'L-1', N'e2e 資料庫', 0, ?, ?, ?)", site, at, f"cctv/{site}/e2e_lib_{at:%Y%m%d%H%M%S}.jpg", at)
+        return q1("SELECT MAX(id) AS id FROM cctv_snapshots")["id"]
+
+    def review(sid, ver, at):
+        ex("INSERT INTO cctv_hazard_reviews (snapshot_id, prompt_version, reviewer, reviewed_at, usable, risk_level) "
+           "VALUES (?, ?, N'排程判讀', ?, 1, 2)", sid, ver, at)
+        return q1("SELECT MAX(id) AS id FROM cctv_hazard_reviews")["id"]
+
+    def finding(rid, cat, sev, desc, box):
+        ex("INSERT INTO cctv_hazard_findings (review_id, category, severity, description, box_x, box_y, box_w, box_h) "
+           "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rid, cat, sev, desc, *box)
+        return q1("SELECT MAX(id) AS id FROM cctv_hazard_findings")["id"]
+
+    # 前天只出現一次的外露鋼筋（之後三輪都沒再看到）；同一堆廢料連三輪都被判到（昨天一次、今天兩次，
+    # 框略有出入）；今天另一處不重疊；昨天那張另有一筆舊版判讀（已被 v2 取代，不該計數）
+    s0 = snap((now - timedelta(days=2)).replace(hour=9, minute=0))
+    sr = snap((now - timedelta(days=5)).replace(hour=9, minute=0))
+    fr = finding(review(sr, "v2", now - timedelta(days=5)), "物料堆置", 1, "e2e另一側鋼管散置", (0.70, 0.10, 0.20, 0.20))
+    s1, s2, s3 = snap(yday.replace(hour=9, minute=0)), snap(now.replace(hour=1, minute=0)), snap(now.replace(hour=2, minute=0))
+    fx = finding(review(s0, "v2", now - timedelta(days=2)), "穿刺", 1, "e2e牆腳外露鋼筋", (0.40, 0.40, 0.10, 0.10))
+    old = review(s1, "v0", yday - timedelta(hours=1))
+    finding(old, "感電", 3, "e2e舊版判讀的項目", (0.1, 0.1, 0.2, 0.2))
+    f1 = finding(review(s1, "v2", yday), "物料堆置", 1, "e2e通道旁廢模板堆置", (0.10, 0.50, 0.30, 0.30))
+    f2 = finding(review(s2, "v2", now), "物料堆置", 2, "e2e通道旁廢模板堆置變多", (0.12, 0.52, 0.30, 0.30))
+    r3 = review(s3, "v2", now)
+    finding(r3, "物料堆置", 1, "e2e通道旁廢模板堆置", (0.11, 0.50, 0.30, 0.30))
+    f4 = finding(r3, "物料堆置", 1, "e2e另一側鋼管散置", (0.70, 0.10, 0.20, 0.20))
+    # 01:00 那張在 01:30 被排除；02:00 又被拍到 → 查核後又看到 1 次
+    ex("INSERT INTO cctv_hazard_checks (cctv_finding_id, status, note, checker_name, checked_at) "
+       "VALUES (?, 'dismissed', N'e2e已清運', N'e2e查核員', ?)", f2, now.replace(hour=1, minute=30))
+
+    lib = lambda qs="": raw_call("GET", "/api/cctv-hazards/library?camera=L-1" + qs, sess=ADMIN)  # noqa: E731
+    r = lib()
+    places = lambda x=None: (x or r).data["places"]      # noqa: E731
+    keys = lambda x=None: sorted(p["key"] for p in places(x))  # noqa: E731
+    one = lambda k, x=None: next(p for p in places(x) if p["key"] == k)  # noqa: E731
+    big = lambda: one(f1)                                # noqa: E731
+    cat = lambda c: next(x for x in r.data["summary"]["by_category"] if x["category"] == c)  # noqa: E731
+    ok(names[0], lambda: r.status == 200 and r.data["total"] == 3 and big()["times"] == 3 and big()["days"] == 2
+       and big()["span_days"] == 2 and big()["max_severity"] == 2
+       and big()["first_seen"][:10] == yday.date().isoformat()
+       and len(big()["sightings"]) == 3 and sorted(p["times"] for p in places()) == [1, 2, 3], lambda: r.data)
+    ok(names[1], lambda: not any(c["category"] == "感電" for c in r.data["summary"]["by_category"])
+       and "e2e舊版" not in json.dumps(r.data, ensure_ascii=False), lambda: r.data["summary"])
+    rd, ru = lib("&status=dismissed"), lib("&status=unchecked")
+    ok(names[2], lambda: big()["status"] == "dismissed" and big()["check"]["note"] == "e2e已清運"
+       and big()["seen_after"] == 1 and one(fr)["status"] == "unchecked" and one(fr)["check"] is None
+       and cat("物料堆置")["dismissed"] == 1 and cat("物料堆置")["unchecked"] == 1 and cat("物料堆置")["places"] == 2
+       and r.data["summary"]["confirmed"] == 0 and r.data["summary"]["dismissed"] == 1
+       and keys(rd) == [f1] and keys(ru) == sorted([fx, fr])
+       and lib("&status=xx").status == 400, lambda: (r.data["summary"], rd.data, ru.data))
+    rq, rs = lib("&q=" + quote("鋼管")), lib("&sev=2")
+    ok(names[3], lambda: keys(rq) == [fr] and keys(rs) == [f1], lambda: (rq.data, rs.data))
+    rt = lib(f"&date_from={now.date().isoformat()}")
+    ok(names[4], lambda: keys(rt) == sorted([f1, fr]) and one(f1, rt)["range_times"] == 2
+       and one(f1, rt)["times"] == 3 and one(fr, rt)["range_times"] == 1 and one(fr, rt)["times"] == 2
+       and rt.data["summary"]["places"] == r.data["summary"]["places"] - 1
+       and rt.data["summary"]["new_places"] is not None and r.data["summary"]["new_places"] is None
+       and lib("&date_from=2026-13-40").status == 400
+       and lib(f"&date_from={now.date().isoformat()}&date_to={yday.date().isoformat()}").status == 400,
+       lambda: rt.data)
+    ra, rg, rp = lib("&active=active"), lib("&active=gone"), lib("&sort=span")
+    ok(names[5], lambda: big()["active"] is True and big()["missed"] == 0 and big()["recurring"] is False
+       and one(fr)["active"] is True and one(fr)["recurring"] is True and one(fr)["span_days"] == 6
+       and one(fx)["active"] is False and one(fx)["recurring"] is False and one(fx)["missed"] == 3
+       and keys(ra) == sorted([f1, fr]) and keys(rg) == [fx]
+       and [p["key"] for p in places(rp)] == [fr, f1, fx] and cat("穿刺")["active"] == 0
+       and cat("物料堆置")["active"] == 2 and lib("&active=zz").status == 400, lambda: (ra.data, rg.data, rp.data))
+    ok(names[6], lambda: anon("GET", "/api/cctv-hazards/library").status == 401)
+    cv = raw_call("GET", "/api/cctv-hazards/library.csv?camera=L-1", sess=ADMIN)
+    text = lambda: cv.data.decode("utf-8") if isinstance(cv.data, bytes) else str(cv.data)  # noqa: E731
+    ok(names[7], lambda: cv.status == 200 and "text/csv" in cv.headers.get("content-type", "")
+       and text().startswith("﻿處編號,") and len(text().strip().split("\r\n")) == 7
+       and "e2e已清運" in text() and "e2e查核員" in text() and f"P{f1:06d}" in text()
+       and ",排除,持續中," in text() and ",未查核,已不見," in text()
+       and ",未查核,反覆出現," in text(), lambda: (cv.status, cv.data))
+    ok(names[8], lambda: anon("GET", "/api/cctv-hazards/library.csv").status == 401)
+    # 走真的「確認屬實」：開出缺失後，這一處要變成屬實，帶出缺失單號與缺失狀態
+    cf = raw_call("POST", f"/api/cctv-hazards/finding/{f4}/confirm",
+                  {"checker_name": "e2e查核員", "dispositions": ["scheduled"],
+                   "due_date": (now.date() + timedelta(days=3)).isoformat()}, sess=ADMIN)
+    rc2 = lib("&status=confirmed")
+    cv2 = raw_call("GET", "/api/cctv-hazards/library.csv?camera=L-1&status=confirmed", sess=ADMIN)
+    line = lambda: next(x for x in cv2.data.decode("utf-8").split("\r\n") if "F0" in x and "鋼管" in x)  # noqa: E731
+    ok(names[9], lambda: cf.status == 200 and keys(rc2) == [fr] and places(rc2)[0]["status"] == "confirmed"
+       and places(rc2)[0]["check"]["finding_no"] == cf.data["no"]
+       and places(rc2)[0]["check"]["finding_status"] == "改善中"
+       and ",屬實," + cf.data["no"] + ",改善中," in line() and ",屬實,反覆出現," in line()
+       and keys(lib("&status=unchecked")) == [fx], lambda: (cf.status, cf.data, rc2.data))
+
+
 def s17_today_feed():
     """首頁「今日動態」：今天的事依時間新到舊、欄位齊全、要登入；前面各節今天開／結的缺失要在裡面。"""
     r = raw_call("GET", "/api/today-feed", sess=ADMIN)
@@ -1247,7 +1357,7 @@ SECTIONS = [s01_login, s02_worklog_push, s03_coordination_signing, s04_inspectio
             s06_learning, s07_worklog_day, s08_edit_coordination, s09_closed_finding_edit, s10_pipeline_audit,
             s11_multi_photo, s12a_pdf_per_revision, s12b_revision_guard, s12c_void_rules, s12d_dispositions,
             s12e_finish_failure, s12f_export_cursor, s12g_query_and_cache, s12h_completed_docs, s12i_misc,
-            s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review, s17_today_feed]
+            s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review, s18_cctv_library, s17_today_feed]
 
 
 def summary(note=""):

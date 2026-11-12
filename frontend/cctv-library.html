@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>危害資料庫</title>
+<link rel="stylesheet" href="/static/brand.css">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .meta { color:var(--text-muted); font-size:var(--fs-sm); }
+  .kpis .panel.kpi .l small { display:block; color:var(--text-muted); font-size:var(--fs-xs); }
+  .filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:var(--sp-3); align-items:end; }
+  .filters label { display:block; font-size:var(--fs-xs); color:var(--text-muted); margin-bottom:2px; }
+  .filters input, .filters select { width:100%; }
+  .filters .acts { grid-column:1 / -1; display:flex; gap:var(--sp-2); flex-wrap:wrap; }
+  .cat-table td, .cat-table th { text-align:right; white-space:nowrap; }
+  .cat-table td:first-child, .cat-table th:first-child { text-align:left; }
+  .cat-table tbody tr { cursor:pointer; }
+  .cat-table tbody tr:hover, .cat-table tbody tr.on { background:var(--bg-sunken); }
+  .cat-table tbody tr:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .lvl { font-size:var(--fs-xs); padding:2px 8px; border-radius:var(--radius-sm); white-space:nowrap; }
+  .lvl.r3 { background:var(--critical-600); color:#fff; }
+  .lvl.r2 { background:var(--warn-100); color:var(--warn-600); }
+  .lvl.r1 { background:var(--ok-100); color:var(--ok-600); }
+  .result-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:var(--sp-2); margin:var(--sp-4) 0 var(--sp-2); }
+  .places { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:var(--sp-4); }
+  .place { border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; background:var(--bg-surface); border-top:4px solid var(--border); display:flex; flex-direction:column; }
+  .place.r3 { border-top-color:var(--critical-600); }
+  .place.r2 { border-top-color:var(--warn-600); }
+  .place.r1 { border-top-color:var(--ok-600); }
+  .place .thumb { padding:0; border:0; background:var(--bg-sunken); cursor:zoom-in; display:block; width:100%; border-radius:0; line-height:0; }
+  .place .thumb img { width:100%; height:auto; display:block; min-height:120px; }
+  .place .thumb.gone { cursor:default; line-height:1.5; padding:var(--sp-5) var(--sp-3); color:var(--text-muted); font-size:var(--fs-sm); }
+  .place .thumb:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .place .body { padding:var(--sp-3); font-size:var(--fs-sm); display:flex; flex-direction:column; gap:6px; flex:1; }
+  .place .title { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-2); }
+  .place .title b { font-size:var(--fs-body); }
+  .place p { margin:0; }
+  .place .seen { display:flex; flex-wrap:wrap; gap:4px 12px; color:var(--text-muted); font-size:var(--fs-xs); }
+  .place .seen b { color:var(--text); font-size:var(--fs-sm); }
+  .place .foot { margin-top:auto; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .st { font-size:var(--fs-xs); padding:1px 8px; border-radius:var(--radius-sm); border:1px solid var(--border); white-space:nowrap; }
+  .st.confirmed { border-color:var(--critical-600); color:var(--critical-600); }
+  .st.dismissed { color:var(--text-muted); }
+  .st.active { background:var(--critical-100); color:var(--critical-600); border-color:transparent; font-weight:700; }
+  .st.gone { color:var(--text-muted); border-style:dashed; }
+  .st.again { background:var(--warn-100); color:var(--warn-600); border-color:transparent; }
+  .place-line { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:var(--sp-2) 0; }
+  .more { display:flex; justify-content:center; margin:var(--sp-4) 0; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; padding:var(--sp-4); z-index:50; }
+  .modal.hidden { display:none; }
+  .modal .box { background:var(--bg-surface); border-radius:var(--radius); max-width:1280px; width:100%; max-height:95vh; overflow:auto; display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); }
+  .modal .pic { background:#000; display:flex; align-items:center; min-height:200px; }
+  .modal .pic img { width:100%; height:auto; display:block; }
+  .modal .info { padding:var(--sp-4); font-size:var(--fs-sm); }
+  .modal .info h2 { margin:0 0 var(--sp-2); font-size:var(--fs-h3); }
+  .modal .info p { margin:6px 0; }
+  .modal .basis { color:var(--text-muted); font-size:var(--fs-xs); }
+  .tl { display:flex; flex-wrap:wrap; gap:4px; margin:var(--sp-2) 0; }
+  .tl button { font:inherit; font-size:var(--fs-xs); padding:1px 6px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg-surface); color:var(--text-muted); cursor:pointer; }
+  .tl button.s3 { background:var(--critical-100); color:var(--critical-600); }
+  .tl button.s2 { background:var(--warn-100); color:var(--warn-600); }
+  .tl button.s1 { background:var(--ok-100); color:var(--ok-600); }
+  .tl button.on { outline:2px solid var(--accent); }
+  .tl button.confirmed { border-color:var(--critical-600); font-weight:700; }
+  .tl button.dismissed { text-decoration:line-through; }
+  .rpt { display:inline-block; padding:1px 8px; border:1px solid var(--border, #ccc); border-radius:var(--radius-sm); font-size:var(--fs-xs); color:inherit; text-decoration:none; white-space:nowrap; }
+  .rpt:hover { background:rgba(0,0,0,.06); }
+  @media (max-width:900px) { .modal .box { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand" id="brand"></div>
+  <div class="spacer"></div>
+  <a href="/static/cctv-hazards.html"><button class="ghost">判讀結果</button></a>
+  <a href="/static/cctv-grid.html"><button class="ghost">即時六格</button></a>
+  <a href="/static/home.html"><button class="ghost">首頁</button></a>
+</div>
+
+<div class="wrap full">
+  <div class="page-head">
+    <div class="eyebrow">Hazard Library</div>
+    <h1>危害資料庫</h1>
+    <p class="lede">監視器截圖判讀出來的危害，每一筆連同截圖都留著，在這裡依「同一處」整理：同一個畫面、同一類、位置重疊的算同一處，
+      記下第一次與最近一次看到的時間、看到幾次、現在還在不在。<b>未查核的是初判，不是缺失</b>；一處只要現場查核過一次（確認屬實或排除）就算查核過。
+      「已不見」是畫面上最近沒再看到，不代表現場已經改善。</p>
+    <p class="meta" id="status">載入中…</p>
+  </div>
+
+  <div class="grid kpis" id="kpis"></div>
+
+  <div class="card">
+    <h2>各類危害累計</h2>
+    <p class="meta" style="margin-top:0">點一列只看那一類，再點一次取消。數字都是「處」（不同的位置）；最右邊「看到次數」是被截圖看到的總次數（固定的東西每輪都會再看到一次）。</p>
+    <div style="overflow:auto">
+      <table class="cat-table">
+        <thead><tr><th>類別</th><th>處</th><th>還看得到</th><th>未查核</th><th>屬實</th><th>排除</th><th>最高嚴重度</th><th>看到次數</th></tr></thead>
+        <tbody id="cats"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="filters">
+      <div><label for="fFrom">起日</label><input type="date" id="fFrom"></div>
+      <div><label for="fTo">迄日</label><input type="date" id="fTo"></div>
+      <div><label for="fCam">畫面</label><select id="fCam"><option value="">全部</option></select></div>
+      <div><label for="fCat">類別</label><select id="fCat"><option value="">全部</option></select></div>
+      <div><label for="fSev">嚴重度</label>
+        <select id="fSev"><option value="1">全部</option><option value="2">中以上</option><option value="3">只看高</option></select></div>
+      <div><label for="fActive">目前狀態</label>
+        <select id="fActive"><option value="">全部</option><option value="active">還看得到（持續中、反覆出現）</option>
+          <option value="gone">已不見</option></select></div>
+      <div><label for="fStatus">查核結果</label>
+        <select id="fStatus"><option value="">全部</option><option value="unchecked">未查核</option>
+          <option value="confirmed">屬實</option><option value="dismissed">排除</option></select></div>
+      <div><label for="fSort">排序</label>
+        <select id="fSort"><option value="recent">最近看到的在前</option><option value="span">還在、放最久的在前</option>
+          <option value="times">看到最多次的在前</option><option value="severity">最嚴重的在前</option></select></div>
+      <div><label for="fQ">關鍵字</label><input type="text" id="fQ" placeholder="例如：鋼筋、堆高機" maxlength="64" autocomplete="off"></div>
+      <div class="acts">
+        <button class="ghost" type="button" id="reset">清除篩選</button>
+        <a id="csv" class="hidden" href="#"><button class="ghost" type="button" title="依目前的篩選匯出明細（一次看到一列）">匯出 CSV</button></a>
+      </div>
+    </div>
+  </div>
+
+  <div class="result-head">
+    <b id="count"></b>
+    <span class="meta">縮圖是最近一次看到的截圖，只標出這一處；點縮圖看每一次的紀錄。</span>
+  </div>
+  <div class="places" id="places"></div>
+  <div class="more"><button class="ghost hidden" type="button" id="more">再看更多</button></div>
+</div>
+
+<div class="modal hidden" id="modal" role="dialog" aria-modal="true" aria-label="這一處的危害紀錄">
+  <div class="box">
+    <div class="pic"><img id="mImg" alt="標出這一處的截圖"></div>
+    <div class="info" id="mInfo"></div>
+  </div>
+</div>
+
+<script src="/static/common.js"></script>
+<script>
+const PAGE = 60;
+const STATUS = { unchecked: '未查核', confirmed: '屬實', dismissed: '排除' };
+const F = id => document.getElementById(id);
+const dt = iso => iso ? iso.slice(5, 10).replace('-', '/') + ' ' + iso.slice(11, 16) : '—';
+let LOGGED = false;
+let PLACES = [];            // 目前載入的各處（依篩選與排序）
+let TOTAL = 0;
+let lastFocus = null;
+let loadSeq = 0;            // 連續改篩選時，只採用最後一次的回應
+
+function params(extra) {
+  const p = new URLSearchParams();
+  const put = (k, v) => { if (v) p.set(k, v); };
+  put('date_from', F('fFrom').value); put('date_to', F('fTo').value);
+  put('camera', F('fCam').value); put('category', F('fCat').value);
+  if (F('fSev').value !== '1') p.set('sev', F('fSev').value);
+  put('status', F('fStatus').value); put('active', F('fActive').value); put('q', F('fQ').value.trim());
+  for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
+  return p.toString();
+}
+
+function kpiHtml(s) {
+  const checked = s.confirmed + s.dismissed;
+  const tiles = [
+    [s.days, '累積天數', s.first_at ? `${dt(s.first_at).slice(0, 5)}～${dt(s.last_at).slice(0, 5)}` : '尚無截圖', ''],
+    [s.snapshots, '截圖張數', `已判讀 ${s.reviewed}${s.unusable ? `・看不清楚 ${s.unusable}` : ''}`, ''],
+    [s.places, '危害處數', `共看到 ${s.sightings} 次${s.new_places != null ? `・期間內新出現 ${s.new_places} 處` : ''}`, 'accent'],
+    [s.active, '還看得到（處）', (s.longest_active_days > 1 ? `放最久的已經 ${s.longest_active_days} 天・` : '') + `已不見 ${s.gone} 處`, s.active ? 'critical' : ''],
+    [checked, '已查核（處）', `屬實 ${s.confirmed}・排除 ${s.dismissed}`, checked ? 'ok' : ''],
+    [s.unchecked, '未查核（處）', `初判・其中中以上 ${s.unchecked_major} 處；點開任一處可去查核`, s.unchecked ? 'warn' : ''],
+  ];
+  return tiles.map(([n, l, sub, cls]) => `<div class="panel kpi ${cls}"><div class="n">${Number(n).toLocaleString()}</div>
+    <div class="l">${esc(l)}<small>${esc(sub)}</small></div></div>`).join('');
+}
+
+function fillSelect(el, items, keep) {
+  el.innerHTML = '<option value="">全部</option>' + items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
+  if ([...el.options].some(o => o.value === keep)) el.value = keep;
+}
+
+function renderSummary(s) {
+  F('kpis').innerHTML = kpiHtml(s);
+  const cat = F('fCat').value;
+  F('cats').innerHTML = s.by_category.length ? s.by_category.map(c => `<tr tabindex="0" data-cat="${esc(c.category)}" class="${c.category === cat ? 'on' : ''}">
+      <td>${esc(c.category)}</td><td>${c.places}</td><td>${c.active || '—'}</td><td>${c.unchecked || '—'}</td>
+      <td>${c.confirmed || '—'}</td><td>${c.dismissed || '—'}</td>
+      <td><span class="lvl r${c.max_severity}">${esc(c.severity_label)}</span></td><td>${c.sightings}</td></tr>`).join('')
+    : '<tr><td colspan="8" class="meta" style="text-align:left">這段期間沒有判讀出危害</td></tr>';
+  fillSelect(F('fCat'), s.by_category.map(c => [c.category, `${c.category}（${c.places} 處）`]), cat);
+  fillSelect(F('fCam'), s.by_camera.map(m => [m.camera, m.label ? `${m.camera}　${m.label}` : m.camera]), F('fCam').value);
+}
+
+// 還在不在：該畫面最近幾張看得清楚的截圖裡還有這一處＝持續中
+function activeChip(p) {
+  if (!p.active) return `<span class="st gone" title="畫面上沒再看到，不代表現場已改善">已不見・之後 ${p.missed} 張沒再看到</span>`;
+  // 幾乎天天看到的才說「持續幾天」；隔幾天才又看到的是反覆出現（多半是行為，不是放著沒動的東西）
+  return p.recurring
+    ? `<span class="st again" title="同一個位置隔幾天又看到，最近的截圖裡也有">反覆出現・${p.span_days} 天內 ${p.days} 天看到</span>`
+    : `<span class="st active" title="該畫面最近的截圖裡還看得到">持續中${p.span_days > 1 ? `・已 ${p.span_days} 天` : ''}</span>`;
+}
+// 查核以「處」計：這一處最近一次的查核結果；查核後又被拍到要提醒
+function checkChip(p) {
+  const c = p.check;
+  if (!c) return '<span class="st">未查核</span>';
+  const again = p.seen_after ? `<span class="st again" title="查核之後的截圖又看到這一處">查核後又看到 ${p.seen_after} 次</span>` : '';
+  return (c.status === 'confirmed'
+    ? `<span class="st confirmed">屬實${c.finding_no ? '・缺失 ' + esc(c.finding_no) : ''}${c.finding_status ? '（' + esc(c.finding_status) + '）' : ''}</span>`
+    : '<span class="st dismissed">已排除</span>') + again;
+}
+
+function placeHtml(p, i) {
+  const f = p.latest;
+  const parts = [activeChip(p), checkChip(p)];
+  const ranged = p.range_times !== p.times;      // 有設期間、而且這一處在期間外也被看到過
+  return `<div class="place r${p.max_severity}">
+    <button type="button" class="thumb" data-i="${i}" aria-label="${esc(p.camera)} ${esc(p.category)} 看每一次的紀錄">
+      <img src="/api/cctv-hazards/annotated/${f.snapshot_id}?f=${f.id}&w=480" loading="lazy" alt="${esc(p.camera)} ${esc(p.category)}"></button>
+    <div class="body">
+      <div class="title"><b>${esc(p.category)}</b><span class="lvl r${p.max_severity}">${esc(p.severity_label)}</span></div>
+      <div class="meta">${esc(p.camera)}${p.label ? '・' + esc(p.label) : ''}${f.location ? '・' + esc(f.location) : ''}</div>
+      <p>${esc(f.description)}</p>
+      <div class="seen"><span>${ranged ? `期間內 <b>${p.range_times}</b> 次・累計 ${p.times} 次` : `看到 <b>${p.times}</b> 次`}${p.days > 1 ? `・${p.days} 天` : ''}</span>
+        <span>${p.times > 1 ? `${dt(p.first_seen)} 起，最近 ${dt(p.last_seen)}` : dt(p.last_seen)}</span></div>
+      <div class="foot">${parts.join('')}</div>
+    </div></div>`;
+}
+
+async function load(append) {
+  const seq = ++loadSeq;
+  const offset = append ? PLACES.length : 0;
+  let d;
+  try {
+    d = await API.get('/api/cctv-hazards/library?' + params({ sort: F('fSort').value, limit: PAGE, offset }));
+  } catch (e) {
+    if (seq === loadSeq) F('status').textContent = '載入失敗：' + e.message;
+    return;
+  }
+  if (seq !== loadSeq) return;
+  const s = d.summary;
+  F('status').textContent = s.snapshots
+    ? `${F('fFrom').value || F('fTo').value ? '所選期間' : '全部期間'}：${s.days} 天、${s.snapshots} 張截圖，判讀出 ${s.sightings} 次危害，整理成 ${s.places} 處；其中 ${s.active} 處還在、${s.unchecked} 處還沒查核。`
+    : '這段期間沒有截圖。';
+  renderSummary(s);
+  PLACES = append ? PLACES.concat(d.places) : d.places;
+  TOTAL = d.total;
+  F('count').textContent = TOTAL === s.places ? `共 ${TOTAL} 處` : `符合篩選 ${TOTAL} 處（期間內共 ${s.places} 處）`;
+  const html = d.places.map((p, i) => placeHtml(p, offset + i)).join('');
+  if (append) F('places').insertAdjacentHTML('beforeend', html);
+  else F('places').innerHTML = html || '<p class="meta">沒有符合篩選的危害。</p>';
+  F('more').classList.toggle('hidden', PLACES.length >= TOTAL);
+  F('more').textContent = `再看更多（還有 ${TOTAL - PLACES.length} 處）`;
+  if (LOGGED) F('csv').href = '/api/cctv-hazards/library.csv?' + params();
+}
+
+// 一處的紀錄：時間軸上每一次都能點開看當時的截圖與判讀
+async function openPlace(i, sightingId) {
+  const p = PLACES[i];
+  if (!p) return;
+  // 沒指定哪一次＝打開縮圖那一張（有設期間時是期間內最近一次，不是全部裡最近的）；
+  // 它不在時間軸帶回的最近幾次裡時，直接用卡片上的資料
+  const want = sightingId || p.latest.id;
+  const sg = p.sightings.find(x => x.id === want)
+    || { id: p.latest.id, snapshot_id: p.latest.snapshot_id, taken_at: p.latest.taken_at, severity: p.latest.severity, status: 'unchecked' };
+  let f = null, snap = null;
+  try {
+    snap = await API.get('/api/cctv-hazards/snapshot/' + sg.snapshot_id);
+    f = (snap.findings || []).find(x => x.id === sg.id) || null;
+  } catch (e) { toast('讀不到這一次的判讀：' + e.message); }
+  F('mImg').src = `/api/cctv-hazards/annotated/${sg.snapshot_id}?f=${sg.id}&w=1600`;
+  const c = f && f.check;
+  const check = c ? (c.status === 'confirmed'
+      ? `<span class="st confirmed">已確認屬實${c.finding_no ? '・缺失 ' + esc(c.finding_no) : ''}</span>`
+      : `<span class="st dismissed">已排除${c.note ? '：' + esc(c.note) : ''}</span>`)
+      + (c.checker_name ? ` <span class="basis">${esc(c.checker_name)}・${esc((c.checked_at || '').replace('T', ' '))}</span>` : '')
+    : '<span class="st">這一次未查核</span>'
+      + (LOGGED ? ` <a class="rpt" href="/static/findings.html#cc-${sg.id}" target="_blank" rel="noopener">到缺失清單查核</a>` : '');
+  const hidden = p.times - p.sightings.length;
+  F('mInfo').innerHTML = `
+    <h2>${esc(p.category)} <span class="lvl r${sg.severity}">${esc({ 1: '低', 2: '中', 3: '高' }[sg.severity] || '')}</span></h2>
+    <div class="place-line"><b>這一處</b>${activeChip(p)}${checkChip(p)}</div>
+    <p class="meta">${esc(p.camera)}${p.label ? '（' + esc(p.label) + '）' : ''}・${esc(sg.taken_at.replace('T', ' '))} 拍攝</p>
+    ${f ? `<p>${f.location ? '〔' + esc(f.location) + '〕' : ''}${esc(f.description)}</p>
+      ${f.suggestion ? `<p><b>建議：</b>${esc(f.suggestion)}</p>` : ''}
+      ${f.basis ? `<p class="basis">依據：${esc(f.basis)}</p>` : ''}
+      ${snap.work_items ? `<p class="basis">當時推定工項：${esc(snap.work_items)}</p>` : ''}` : '<p class="meta">這張截圖已重新判讀，原本這一筆不在最新判讀裡。</p>'}
+    <p>${check}</p>
+    <p><b>這一處看到 ${p.times} 次</b>${p.days > 1 ? `（${p.days} 天）` : ''}，點時間看當時的截圖：</p>
+    <div class="tl">${p.sightings.map(x => `<button type="button" class="s${x.severity} ${x.status} ${x.id === sg.id ? 'on' : ''}"
+        data-i="${i}" data-sid="${x.id}" title="${esc(x.taken_at.replace('T', ' '))}・${STATUS[x.status]}">${dt(x.taken_at)}</button>`).join('')}</div>
+    ${hidden > 0 ? `<p class="basis">只列最近 ${p.sightings.length} 次，更早的 ${hidden} 次請用「匯出 CSV」。</p>` : ''}
+    <p><a class="rpt" href="/static/cctv-hazards.html?snap=${sg.snapshot_id}" target="_blank" rel="noopener">看這張截圖的全部標示</a>
+      ${LOGGED && f && !c ? `<a class="rpt" href="/api/cctv-hazards/finding/${sg.id}/report.pdf" target="_blank" rel="noopener">產生查核單</a>` : ''}</p>
+    <p class="basis">判讀是初判，請以現場確認為準。</p>
+    <button class="ghost" type="button" id="mClose">關閉</button>`;
+  const m = F('modal');
+  if (m.classList.contains('hidden')) lastFocus = document.activeElement;
+  m.classList.remove('hidden');
+  // 在時間軸上切換時，焦點留在剛點的那個時間（鍵盤可以接著往下一個按）；第一次打開才放在「關閉」
+  (sightingId ? F('mInfo').querySelector('.tl button.on') : F('mClose')).focus();
+}
+function closeModal() {
+  const m = F('modal');
+  if (m.classList.contains('hidden')) return;
+  m.classList.add('hidden');
+  if (lastFocus && lastFocus.focus) lastFocus.focus();
+}
+
+document.addEventListener('click', ev => {
+  const t = ev.target.closest('.thumb');
+  if (t && !t.classList.contains('gone')) { openPlace(Number(t.dataset.i)); return; }
+  const tl = ev.target.closest('.tl button');
+  if (tl) { openPlace(Number(tl.dataset.i), Number(tl.dataset.sid)); return; }
+  const row = ev.target.closest('.cat-table tbody tr[data-cat]');
+  if (row) { F('fCat').value = F('fCat').value === row.dataset.cat ? '' : row.dataset.cat; load(); return; }
+  if (ev.target.id === 'mClose' || ev.target.id === 'modal') closeModal();
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape') { closeModal(); return; }
+  if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('.cat-table tbody tr[data-cat]')) {
+    ev.preventDefault();
+    ev.target.click();
+  }
+});
+// 截圖檔依保留天數刪掉後，判讀紀錄還在：縮圖位置改寫說明，不留破圖
+document.addEventListener('error', ev => {
+  const img = ev.target;
+  if (!(img instanceof HTMLImageElement)) return;
+  const th = img.closest('.thumb');
+  if (th) { th.classList.add('gone'); th.disabled = true; th.textContent = '截圖檔已不在（判讀紀錄仍保留）'; }
+  else if (img.id === 'mImg') img.alt = '截圖檔已不在（判讀紀錄仍保留）';
+}, true);
+
+(async () => {
+  renderBrand('system_name');
+  try { LOGGED = !!(await API.get('/api/me')).user; } catch (e) { LOGGED = false; }
+  F('csv').classList.toggle('hidden', !LOGGED);
+  for (const id of ['fFrom', 'fTo', 'fCam', 'fCat', 'fSev', 'fActive', 'fStatus', 'fSort']) F(id).addEventListener('change', () => load());
+  let typing = null;
+  F('fQ').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => load(), 350); });
+  F('reset').addEventListener('click', () => {
+    for (const id of ['fFrom', 'fTo', 'fCam', 'fCat', 'fActive', 'fStatus', 'fQ']) F(id).value = '';
+    F('fSev').value = '1'; F('fSort').value = 'recent';
+    load();
+  });
+  F('more').addEventListener('click', () => load(true));
+  await load();
+})();
+</script>
+</body>
+</html>

@@ -59,6 +59,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8010
 | `/static/findings.html` | 缺失清單／複驗結案 | 職安、主管 |
 | `/static/dashboard.html` | **工地看板**（佈告輪播、無災害紀錄、緊急連絡人、作業循環與環境、本日出工） | 工地辦公室 |
 | `/static/cctv-hazards.html` | **監視器**（判讀結果、危害標示、查核單；地端） | 職安、主管 |
+| `/static/cctv-library.html` | **監視器危害資料庫**（累積的判讀依位置整理、查核結果、匯出；地端） | 職安、主管 |
 
 ### 填報設計重點
 

@@ -147,6 +147,7 @@
         <a class="entry hidden" id="warRoomLink" href="/static/dashboard.html"><span><b>工地看板</b><small>戰情室大螢幕：環境、出工、危害、監視器警示</small></span><span class="go">›</span></a>
         <a class="entry hidden" id="cctvGridLink" href="/static/cctv-grid.html"><span><b>監視器即時六格</b><small>六個畫面即時取像，疊上最近一次危害判讀</small></span><span class="go">›</span></a>
         <a class="entry hidden" id="cctvLink" href="/static/cctv-hazards.html"><span><b>監視器判讀結果</b><small>判讀結果、危害標示與查核單</small></span><span class="go">›</span></a>
+        <a class="entry hidden" id="cctvLibLink" href="/static/cctv-library.html"><span><b>監視器危害資料庫</b><small>累積的判讀依位置整理：各類幾處、看到幾次、查核結果，可匯出</small></span><span class="go">›</span></a>
       </div>
     </div>
 
@@ -267,6 +268,7 @@ async function loadFeed(brand) {
   show('boardSetLink', brand.war_room);
   show('cctvLink', brand.cctv_hazards);
   show('cctvGridLink', brand.cctv_hazards);
+  show('cctvLibLink', brand.cctv_hazards);
   // 已填單據的 API 只在雲端：地端送 records_page=false 就不顯示入口
   show('recordsLink', brand.records_page !== false);
   show('recordsAll', brand.records_page !== false);

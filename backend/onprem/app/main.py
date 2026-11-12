@@ -38,7 +38,7 @@ from .heat_guidance import heat_guidance
 from .cold_guidance import YELLOW as COLD_AT, cold_guidance  # noqa: E402
 from .noise_guidance import noise_guidance, period_alarms
 from .work_hazards import guide_of, hazards_of
-from . import cctv, cctv_hazards
+from . import cctv, cctv_hazards, cctv_library
 from .db import (
     UPLOAD_DIR,
     BASE_DIR, CctvSnapshot, Coordination, CoordinationAttendee, DeviceReading, Finding, FormItem,
@@ -1160,6 +1160,59 @@ def cctv_hazards_dismiss(finding_id: int, request: Request, payload: dict = Body
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True}
+
+
+def _library_filters(date_from, date_to, camera, category, sev, status, active, q) -> dict:
+    """危害資料庫的篩選條件（清單與匯出共用，兩邊才會是同一批）。"""
+    def day(v, name):
+        try:
+            return date.fromisoformat(v) if v else None
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"{name} 格式應為 YYYY-MM-DD")
+    lo, hi = day(date_from, "date_from"), day(date_to, "date_to")
+    if lo and hi and lo > hi:
+        raise HTTPException(status_code=400, detail="起日不可晚於迄日")
+    if status and status not in cctv_library.STATUSES:
+        raise HTTPException(status_code=400, detail="status 只能是 unchecked／confirmed／dismissed")
+    if active and active not in cctv_library.ACTIVE_FILTERS:
+        raise HTTPException(status_code=400, detail="active 只能是 active／gone")
+    return {"date_from": lo, "date_to": hi, "camera": (camera or "").strip() or None,
+            "category": (category or "").strip() or None, "min_severity": _sev(sev),
+            "status": status or None, "active": active or None,
+            "q": (q or "").strip()[:64] or None}
+
+
+@app.get("/api/cctv-hazards/library")
+def cctv_hazards_library(request: Request, date_from: Optional[str] = None,
+                         date_to: Optional[str] = None, camera: Optional[str] = None,
+                         category: Optional[str] = None, sev: int = 1,
+                         status: Optional[str] = None, active: Optional[str] = None,
+                         q: Optional[str] = None,
+                         sort: str = "recent", limit: int = 60, offset: int = 0,
+                         db: Session = Depends(get_db)):
+    """危害資料庫：累積的判讀依「同一處」整理（期間總覽＋各處清單）。規則見 cctv_library。"""
+    _cctv_gate(request)
+    return cctv_library.library(
+        db, **_library_filters(date_from, date_to, camera, category, sev, status, active, q),
+        sort=sort, limit=max(1, min(limit, 200)), offset=max(0, offset),
+        full=_logged_in(request))
+
+
+@app.get("/api/cctv-hazards/library.csv")
+def cctv_hazards_library_csv(request: Request, date_from: Optional[str] = None,
+                             date_to: Optional[str] = None, camera: Optional[str] = None,
+                             category: Optional[str] = None, sev: int = 1,
+                             status: Optional[str] = None, active: Optional[str] = None,
+                             q: Optional[str] = None,
+                             db: Session = Depends(get_db), user=Depends(need_login)):
+    """危害資料庫明細匯出（一次看到一列，含查核人與說明，所以要登入）。"""
+    _cctv_gate(request)
+    from .worklog_api import _csv_response
+    f = _library_filters(date_from, date_to, camera, category, sev, status, active, q)
+    tag = f"{f['date_from'] or '起'}_{f['date_to'] or date.today()}"
+    return _csv_response(f"監視器危害資料庫_{tag}.csv",
+                         f"cctv_hazard_library_{f['date_from'] or 'all'}_{f['date_to'] or date.today()}.csv",
+                         cctv_library.CSV_HEADER, cctv_library.csv_rows(db, **f))
 
 
 def finding_stats(db: Session) -> dict:
