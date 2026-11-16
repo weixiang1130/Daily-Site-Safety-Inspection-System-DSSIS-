@@ -149,7 +149,27 @@ def check() -> tuple[list[str], list[str]]:
                     "要靠這個權杖連進來交回結果）。權杖要 32 字以上的隨機字串，範本字不算")
     if not _get("FORMS_ONPREM"):
         warn.append("FORMS_ONPREM 沒寫：內網填報維持關閉（切換日由 cutover.ps1 設定）")
+    _site_office_checks(warn)
     return danger, warn
+
+
+def _site_office_checks(warn: list) -> None:
+    """工務所的設定（PRIMARY_SITE_CODE、BUILDING_LABELS、CCTV_SNAP_SITE）決定依工地隔離時誰看得到哪些工地
+    （app/site_scope.py）：寫錯不會報錯，只會讓人看不到該看的、或看到不該看的，所以在這裡大聲講。"""
+    if not _get("PRIMARY_SITE_CODE"):
+        warn.append("PRIMARY_SITE_CODE 沒設：沒有工務所分組——出工、門禁、列控表、監視器對所有工地的人都開放，"
+                    "看板主場站也對不到。請填主場站的工地代碼")
+    raw = _get("BUILDING_LABELS")
+    bad = [p.strip() for p in raw.split(",")
+           if p.strip() and (":" not in p or not p.partition(":")[0].strip() or not p.partition(":")[2].strip())]
+    if "，" in raw or "：" in raw or bad:
+        warn.append("BUILDING_LABELS 格式不對（要半形「工地代碼:棟別」、半形逗號分隔）：寫錯的那一組會被略過，"
+                    "那一棟的人就不算同一個工務所。有問題的：" + "、".join(bad or ["含全形標點"]))
+    snap = _get("CCTV_SNAP_SITE")
+    labels = {p.partition(":")[0].strip() for p in raw.split(",") if ":" in p}
+    if snap and snap != _get("PRIMARY_SITE_CODE") and snap not in labels:
+        warn.append(f"CCTV_SNAP_SITE={snap} 不是主場站、也不在 BUILDING_LABELS：這個工地會被併進工務所，"
+                    "它的人看得到、改得到工務所每個工地的資料。監視器在主場站就不要設這一鍵")
 
 
 def enforce(log=print) -> None:

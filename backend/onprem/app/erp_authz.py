@@ -16,8 +16,11 @@
   3. 都沒有 → 拒絕
 
 ERP 專案代碼 → 本系統工地代碼用 AUTH_PROJECT_SITES 對應（例 {"131G":"BD04"}）。
-一個人對到多個工地時，以主場站（PRIMARY_SITE_CODE）優先，否則取第一個；
-users.site_id 只有一個欄位，職安／主管只能改自己那個工地的看板。
+一個人對到多個工地時，主場站與同一個工務所的工地（PRIMARY_SITE_CODE、BUILDING_LABELS、CCTV_SNAP_SITE）
+優先（同一個工務所的工地本來就互通，群裡取權限最高的、同分才主場站）；角色一律是「那個工地」上的角色，
+不會把別的專案的工地主任權限帶到工務所來。
+users.site_id 只有一個欄位，而依工地隔離（app/site_scope.py）之後它決定這個人看得到哪些工地：
+先取權限最高的話，掛主場站工程師、別的專案工地主任的人會被綁到別的專案，主場站整個看不到（2026-11-13 改）。
 
 手動開通（ad_users add，password_hash＝"!ad"）一律優先於自動判定，用來處理例外
 （例如現場職安在 ERP 只掛 Engineer、要手動升成 safety）。
@@ -222,7 +225,9 @@ def decide(account: str, primary_site: str = "") -> Decision:
     psites = project_sites()
     pairs = erp_roles(emp["emp_no"], list(rmap)) if emp["emp_no"] else []
     d["erp"] = [f"{p}:{r}" for p, r in pairs]
-    best = None   # (權限高低, 是否主場站, 工地代碼, 角色)
+    from .site_scope import project_codes
+    home = project_codes() | ({primary_site} if primary_site else set())
+    best = None   # (是否主場站／同工務所, 權限高低, 是否主場站, 工地代碼, 角色)
     for proj, erp_role in pairs:
         site = psites.get(proj)
         if not site:
@@ -232,8 +237,8 @@ def decide(account: str, primary_site: str = "") -> Decision:
         role = rmap.get(erp_role)
         if role not in ROLE_RANK:
             continue
-        cand = (ROLE_RANK[role], site == primary_site, site, role)
-        if best is None or cand[:2] > best[:2]:
+        cand = (site in home, ROLE_RANK[role], site == primary_site, site, role)
+        if best is None or cand[:3] > best[:3]:
             best = cand
     # 總部幕僚可能掛上百個專案：清單只留前 30 筆，避免失敗頁與日誌被洗版
     if len(d["unmapped"]) > 30:
@@ -244,5 +249,5 @@ def decide(account: str, primary_site: str = "") -> Decision:
         d.update(stopped_at="授權",
                  reason="ERP 在本系統的工地沒有可用的角色（職安、工地主任、工地工程師），請洽職安管理單位")
         return d
-    d.update(role=best[3], site_code=best[2], reason=f"ERP 角色換算為 {best[3]}（工地 {best[2]}）")
+    d.update(role=best[4], site_code=best[3], reason=f"ERP 角色換算為 {best[4]}（工地 {best[3]}）")
     return d

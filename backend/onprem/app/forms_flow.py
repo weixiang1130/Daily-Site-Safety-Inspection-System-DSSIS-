@@ -43,6 +43,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import pdf as pdfmod
+from . import site_scope
 from .db import (
     UPLOAD_DIR, cut_nvarchar, slot_key_of, Coordination, CoordinationAttendee, Finding, FormItem, FormRevision, FormTemplate,
     Inspection, InspectionResult, Signature, Site, User, Vendor,
@@ -312,8 +313,10 @@ def _public_key(path):
     return p.rsplit("/", 1)[-1] if os.path.isabs(p) else p
 
 
-def finding_photos(findings: list) -> list:
-    """缺失 → PDF 附頁的照片。讀不到或格式不支援的只計數，不能讓整份 PDF 產不出來。"""
+def finding_photos(findings: list, visible=None) -> list:
+    """缺失 → PDF 附頁的照片。讀不到或格式不支援的只計數，不能讓整份 PDF 產不出來。
+    visible：key → bool，給了就只放這個人看得到的檔。改善紀錄 PDF 依登入者產生，照片欄是使用者填的文字，
+    不能讓人把別的工地的照片路徑寫進自己的缺失、再從報表讀出來。單據自己的 PDF 不用帶。"""
     left, reads = PDF_PHOTO_BYTES, PDF_PHOTO_READS
     groups = []
     for f in findings:
@@ -326,7 +329,7 @@ def finding_photos(findings: list) -> list:
             keys = []
             for line in str(f.get(f"photo_{which}") or "").split("\n"):
                 k = _photo_key(line)
-                if k and k not in keys:
+                if k and k not in keys and (visible is None or visible(k)):
                     keys.append(k)
             for k in keys:
                 # 一個一個讀，容量用完就不再讀：改善紀錄可能有幾百筆缺失
@@ -652,10 +655,25 @@ def _write_attendees(db: Session, id_: int, attendees) -> None:
             employee_no=_s(a.get("employee_no")), work_content=_s(a.get("work_content")))))
 
 
-def _site_id(b: dict) -> int:
+def _scope_cond(column, user) -> tuple:
+    """依工地隔離的查詢條件（放進 .filter(*…)）：管理員沒有條件，其他人只限看得到的工地。"""
+    return site_scope.condition(column, user)
+
+
+def _need_doc_site(db: Session, user, kind: str, id_: int) -> None:
+    """單據不在這個人看得到的工地 → 404（與查無此單同一句，不洩漏別的工地有這張單）。"""
+    if site_scope.scope(user) is None:
+        return
+    if not site_scope.allowed(user, _doc_site(db, f"{kind}:{id_}")):
+        fail(404, "查無此單據")
+
+
+def _site_id(b: dict, user) -> int:
+    """填單的工地。只能填自己綁的工地（管理員不限；site_scope）。"""
     sid = _int_or_none(b.get("site_id"))
     if not sid:
         fail(400, "請選擇工地")
+    site_scope.need_site(user, sid, "工地")
     return sid
 
 
@@ -675,7 +693,7 @@ def create_inspection(payload: dict = Body(...), db: Session = Depends(get_db),
     vendor = str(_nn(b.get("vendor_name"), "")).strip()[:64] or None
     sigs = [] if signing else _parse_signatures(b.get("signatures"))
     insp = Inspection(
-        site_id=_site_id(b), building=building, form_code=tpl.form_code,
+        site_id=_site_id(b, user), building=building, form_code=tpl.form_code,
         inspect_date=_parse_date(b.get("inspect_date"), date.today()),
         location=_s(b.get("location")), weather=_s(b.get("weather")), inspector_id=user["id"],
         inspector_name=inspector, vendor_name=vendor,
@@ -723,7 +741,7 @@ def create_coordination(payload: dict = Body(...), db: Session = Depends(get_db)
     attendees = [a for a in (b.get("attendees") or []) if isinstance(a, dict)]
     sigs = [] if signing else _parse_signatures(b.get("signatures"))
     co = Coordination(
-        site_id=_site_id(b), building=building,
+        site_id=_site_id(b, user), building=building,
         meeting_date=_parse_date(b.get("meeting_date"), date.today()),
         work_date=_parse_date(b.get("work_date"), date.today()),
         weather=_s(b.get("weather")), agreement_text=_s(b.get("agreement_text")),
@@ -787,6 +805,7 @@ def list_inspections(days: Optional[str] = "30", site_id: Optional[str] = None,
          .join(User, User.id == Inspection.inspector_id)
          .filter(Inspection.inspect_date >= date.today() - timedelta(days=_days(days)),
                  Inspection.status != "void"))
+    q = site_scope.filter_site(q, Inspection.site_id, user)
     sid = _int_or_none(site_id)
     if sid:
         q = q.filter(Inspection.site_id == sid)
@@ -807,7 +826,8 @@ def list_inspections(days: Optional[str] = "30", site_id: Optional[str] = None,
 @router.get("/api/coordinations")
 def list_coordinations(days: Optional[str] = "30", db: Session = Depends(get_db),
                        user=Depends(need_login)):
-    rows = (db.query(Coordination, Site.name).join(Site, Site.id == Coordination.site_id)
+    rows = (site_scope.filter_site(db.query(Coordination, Site.name).join(Site, Site.id == Coordination.site_id),
+                                   Coordination.site_id, user)
             .filter(Coordination.work_date >= date.today() - timedelta(days=_days(days)),
                     Coordination.status != "void")
             .order_by(Coordination.work_date.desc(), Coordination.id.desc()).limit(200).all())
@@ -820,9 +840,14 @@ def list_coordinations(days: Optional[str] = "30", db: Session = Depends(get_db)
     } for c, site in rows]
 
 
+def _like_esc(q: str) -> str:
+    """LIKE 的 % _ \\ 要跳脫（SQL Server 連 [ 也是萬用字元），配 escape="\\" 用。"""
+    return re.sub(r"([\\%_\[])", r"\\\1", q)
+
+
 def _like(q: str) -> str:
-    """LIKE 的 % _ \\ 要跳脫（SQL Server 連 [ 也是萬用字元），否則輸入「100%」會變成萬用字元。"""
-    return "%" + re.sub(r"([\\%_\[])", r"\\\1", q) + "%"
+    """包含 q（萬用字元已跳脫），否則輸入「100%」會變成萬用字元。"""
+    return "%" + _like_esc(q) + "%"
 
 
 @router.get("/api/records")
@@ -859,6 +884,7 @@ def list_records(request: Request, db: Session = Depends(get_db), user=Depends(n
               .join(User, User.id == Inspection.inspector_id)
               .filter(Inspection.status == status if status else Inspection.status != "void",
                       Inspection.inspect_date >= d_from, Inspection.inspect_date <= d_to))
+        iq = site_scope.filter_site(iq, Inspection.site_id, user)
         if site_id:
             iq = iq.filter(Inspection.site_id == site_id)
         if building:
@@ -886,6 +912,7 @@ def list_records(request: Request, db: Session = Depends(get_db), user=Depends(n
         cq = (db.query(Coordination, Site.name).join(Site, Site.id == Coordination.site_id)
               .filter(Coordination.status == status if status else Coordination.status != "void",
                       Coordination.work_date >= d_from, Coordination.work_date <= d_to))
+        cq = site_scope.filter_site(cq, Coordination.site_id, user)
         if site_id:
             cq = cq.filter(Coordination.site_id == site_id)
         if building:
@@ -954,10 +981,10 @@ def pending_signs(db: Session = Depends(get_db), user=Depends(need_login)):
     ins = (db.query(Inspection, Site.name, FormTemplate.title)
            .join(Site, Site.id == Inspection.site_id)
            .join(FormTemplate, FormTemplate.form_code == Inspection.form_code)
-           .filter(Inspection.status == "signing")
+           .filter(Inspection.status == "signing", *_scope_cond(Inspection.site_id, user))
            .order_by(Inspection.created_at.desc()).limit(100).all())
     cos = (db.query(Coordination, Site.name).join(Site, Site.id == Coordination.site_id)
-           .filter(Coordination.status == "signing")
+           .filter(Coordination.status == "signing", *_scope_cond(Coordination.site_id, user))
            .order_by(Coordination.created_at.desc()).limit(100).all())
     rows = ([("inspection", i, i.inspect_date, site, title, i.inspector_name) for i, site, title in ins]
             + [("coordination", c, c.work_date, site, COORD_TITLE, c.recorder_name) for c, site in cos])
@@ -995,6 +1022,7 @@ def sign_action(kind: str, doc_id: int, action: str, payload: Optional[dict] = B
 
 def _handle_sign(db: Session, user: dict, kind: str, id_: int, action: str, method: str,
                  payload: Optional[dict]):
+    _need_doc_site(db, user, kind, id_)
     doc = _load_sign_doc(db, kind, id_)
     if not doc:
         fail(404, "查無此單據")
@@ -1271,6 +1299,7 @@ def _sync_findings(db: Session, kind: str, id_: int, lst, user: dict, base: dict
 def edit_doc(kind: str, doc_id: int, payload: Optional[dict] = Body(None),
              db: Session = Depends(get_db), user=Depends(need_login), request: Request = None):
     _check_kind(kind)
+    _need_doc_site(db, user, kind, doc_id)
     data = _edit_data(db, kind, doc_id)
     if not data:
         fail(404, "查無此單據")
@@ -1350,18 +1379,20 @@ def edit_doc(kind: str, doc_id: int, payload: Optional[dict] = Body(None),
 # ---------------------------------------------------------------------------
 @router.get("/api/inspections/{doc_id}/pdf")
 def inspection_pdf(doc_id: int, db: Session = Depends(get_db), user=Depends(need_login)):
+    _need_doc_site(db, user, "inspection", doc_id)
     return _serve_pdf(db, "inspection", doc_id)
 
 
 @router.get("/api/coordinations/{doc_id}/pdf")
 def coordination_pdf(doc_id: int, db: Session = Depends(get_db), user=Depends(need_login)):
+    _need_doc_site(db, user, "coordination", doc_id)
     return _serve_pdf(db, "coordination", doc_id)
 
 
 @router.get("/api/revisions/{rev_id}/pdf")
 def revision_pdf(rev_id: int, db: Session = Depends(get_db), user=Depends(need_login)):
     r = db.get(FormRevision, rev_id)
-    if not r or not r.pdf_path:
+    if not r or not r.pdf_path or not site_scope.allowed(user, _doc_site(db, r.doc_key)):
         fail(404, "這一版沒有 PDF")
     return _serve_pdf_key(r.pdf_path)
 
@@ -1376,6 +1407,7 @@ def findings_report(days: int = 30, site_id: Optional[str] = None, status: Optio
     q = (db.query(Finding, Site.name, Vendor.name).join(Site, Site.id == Finding.site_id)
          .outerjoin(Vendor, Vendor.id == Finding.vendor_id)
          .filter(Finding.found_at >= datetime.now() - timedelta(days=days)))
+    q = site_scope.filter_site(q, Finding.site_id, user)
     sid = _int_or_none(site_id)
     if sid:
         q = q.filter(Finding.site_id == sid)
@@ -1390,12 +1422,23 @@ def findings_report(days: int = 30, site_id: Optional[str] = None, status: Optio
     rows = q.order_by(Finding.found_at.desc()).limit(500).all()
     out = [shape_finding(f, site, vname) for f, site, vname in rows]
     # 條件和畫面上的清單相同：看到什麼就匯出什麼
-    site = (db.query(Site.name).filter(Site.id == sid).scalar() if sid else "") or ""
+    # 標題的工地：選了工地，看得到才印名稱（不然等於讓人用編號查出別的工地叫什麼）；
+    # 沒選時，非管理員印看得到的那幾個工地，不能寫「全部工地」
+    scope = site_scope.scope(user)
+    if sid:
+        shown = [sid] if site_scope.allowed(user, sid) else []
+    else:
+        shown = sorted(scope) if scope is not None else []
+    if shown:
+        site = "、".join(n for (n,) in db.query(Site.name).filter(Site.id.in_(shown))
+                        .order_by(Site.sort_order, Site.id))
+    else:
+        site = "" if scope is None and not sid else "（沒有可看的工地）"
     labels = {"unclosed": "未結案", "open": "改善中", "fixed": "待複驗", "closed": "已結案"}
     filt = "　".join(x for x in (
         site or "全部工地", "全部期間" if days >= 3650 else f"近 {days} 日",
         labels.get(status, "") if status else "", "只看逾期" if overdue_only else "") if x)
-    data = pdfmod.build_finding_report_pdf(filt, out, finding_photos(out))
+    data = pdfmod.build_finding_report_pdf(filt, out, finding_photos(out, lambda k: upload_visible(db, user, k)))
     return _pdf_response(data, "findings-report.pdf")
 
 
@@ -1407,10 +1450,84 @@ _FILE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
                ".webp": "image/webp", ".pdf": "application/pdf"}
 
 
+def _doc_site(db: Session, doc_key: str):
+    """'inspection:12'／'coordination:12' → 那張單的 site_id（查不到回 None）。"""
+    kind, _, sid = str(doc_key or "").partition(":")
+    model = {"inspection": Inspection, "coordination": Coordination}.get(kind)
+    if not model or not sid.isdigit():
+        return None
+    return db.query(model.site_id).filter(model.id == int(sid)).scalar()
+
+
+def upload_visible(db: Session, user, path_or_key) -> bool:
+    """上傳資料夾裡的這個檔，這個人能不能開（依工地隔離，見 site_scope）。管理員一律可以。
+
+    - pdf/：檔名有規則（INSP-000001.pdf），一定要對到單據或修改紀錄、而且是自己工地的
+    - cctv/：監視器截圖，工務所共用（同監視器頁）
+    - photos/、signatures/：對得到缺失照片、簽名紀錄的，照那筆的工地；
+      監視器確認時存的照片（…-cctv-<編號>.jpg）檔名有規則，對不到紀錄就不給。
+      其他對不到紀錄的（剛上傳還沒送出、或存在單據內容裡的照片）檔名是隨機 12 碼，
+      只有看得到那張單的人拿得到網址，照常給
+    - 其他資料夾：只有管理員
+    """
+    if site_scope.scope(user) is None:
+        return True
+    full = _upload_abs(path_or_key)
+    if not full:
+        return False
+    root = os.path.realpath(UPLOAD_DIR)
+    rel = os.path.relpath(full, root).replace("\\", "/")
+    folder, _, name = rel.partition("/")
+    # 監視器截圖有日期子資料夾、搬遷來的 PDF 在 pdf/cloud/；其他資料夾只有一層
+    if not name or ("/" in name and folder not in ("cctv", "pdf")):
+        return False
+    if folder == "cctv":
+        return site_scope.sees_project(db, user)
+
+    # LIKE 的萬用字元用反斜線跳脫（ESCAPE 子句 SQL Server、SQLite 都認；工地檢視器用 SQLite）
+    def like(col, pat):
+        return col.like(pat, escape="\\")
+
+    def tail(col):
+        """欄位存的路徑以這個檔的「完整相對路徑」結尾。只比檔名的話，搬遷來的 pdf/cloud/INSP-000003.pdf
+        會跟地端 pdf/INSP-000003.pdf 對在一起，別的工地的檔就開得了。斜線、反斜線兩種寫法都認。"""
+        return or_(col == rel, like(col, "%" + _like_esc("/" + rel)),
+                   like(col, "%" + _like_esc("\\" + rel.replace("/", "\\"))))
+    if folder == "pdf":
+        sites = [s for (s,) in db.query(Inspection.site_id).filter(tail(Inspection.pdf_path))]
+        sites += [s for (s,) in db.query(Coordination.site_id).filter(tail(Coordination.pdf_path))]
+        sites += [_doc_site(db, k) for (k,) in db.query(FormRevision.doc_key).filter(tail(FormRevision.pdf_path))]
+        return any(site_scope.allowed(user, s) for s in sites)
+    if folder == "photos":
+        # 監視器確認時存的照片檔名有規則（日期-cctv-編號），屬於監視器所在的工務所：一律照工務所判斷，
+        # 不看缺失的照片欄——那一欄是使用者自己填的文字，別的工地的人把這個檔名寫進自己的缺失，
+        # 就能「認領」別人的照片
+        if "-cctv-" in name:
+            return site_scope.sees_project(db, user)
+        has = "%" + _like_esc(name) + "%"
+        sites = [s for (s,) in db.query(Finding.site_id).filter(
+            or_(like(Finding.photo_before, has), like(Finding.photo_after, has)))]
+        if sites:
+            return any(site_scope.allowed(user, s) for s in sites)
+        return True
+    if folder == "signatures":
+        rows = db.query(Signature.inspection_id, Signature.coordination_id).filter(
+            tail(Signature.image_path)).all()
+        if not rows:
+            return True
+        for iid, cid in rows:
+            s = (db.query(Inspection.site_id).filter(Inspection.id == iid).scalar() if iid
+                 else db.query(Coordination.site_id).filter(Coordination.id == cid).scalar() if cid else None)
+            if site_scope.allowed(user, s):
+                return True
+        return False
+    return False
+
+
 @router.get("/api/file/{key:path}")
-def get_file(key: str, user=Depends(need_login)):
+def get_file(key: str, db: Session = Depends(get_db), user=Depends(need_login)):
     full = _upload_abs(key)
-    if not full or not os.path.isfile(full):
+    if not full or not os.path.isfile(full) or not upload_visible(db, user, key):
         fail(404, "檔案不存在")
     return FileResponse(full, media_type=_FILE_TYPES.get(os.path.splitext(full)[1].lower(),
                                                          "application/octet-stream"),

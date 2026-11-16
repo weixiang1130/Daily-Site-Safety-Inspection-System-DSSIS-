@@ -28,8 +28,10 @@ NTLM 只證明「這份回應對得上伺服器發的挑戰」，不證明是誰
 本機，就拿到那位同事的登入。兩道檢查擋這件事：
   1. 目標服務名稱（SPN）：瀏覽器在驗證裡寫明「我要登入的是 HTTP/<這台主機>」，
      而且受 NTLMv2 簽章保護、改不掉。被轉送的驗證寫的是 cifs/攻擊者 或 HTTP/攻擊者，
-     不在允許清單就拒絕。允許清單預設為本機電腦名稱、完整網域名稱與 localhost；
-     要用其他名稱（例如資訊單位另設的 DNS 別名）才設 WINAUTH_HOSTS。
+     不在允許清單就拒絕。允許清單預設為本機電腦名稱與完整網域名稱；要用其他名稱
+     （例如資訊單位另設的 DNS 別名）才設 WINAUTH_HOSTS。localhost 只收來自本機的連線
+     （共用主機上的同事可能被騙去開別人的本機埠）；埠號要是本服務的埠——沒帶埠號視為
+     80／443，一樣要符合，前面有反向代理、對外用別的埠（含 80／443）時設 WINAUTH_PORTS。
   2. 通道綁定（Extended Protection）：伺服器走 HTTPS（設了 TLS_CERT_FILE）時，
      把憑證雜湊交給 Windows 比對，驗證只能用在這條 TLS 連線上。
 
@@ -152,26 +154,55 @@ def server_bindings() -> bytes:
     return channel_bindings(ssl.PEM_cert_to_DER_cert(pem[start:end]))
 
 
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
 def allowed_hosts() -> set:
-    """可接受的主機名稱（小寫）。"""
+    """可接受的主機名稱（小寫）。不含 localhost：每一台電腦的 localhost 都是它自己，
+    這個名稱證明不了瀏覽器要連的是這台——見 target_ok。"""
     hosts = [h.strip() for h in os.environ.get("WINAUTH_HOSTS", "").split(",") if h.strip()]
     if not hosts:
-        hosts = [os.environ.get("COMPUTERNAME", ""), socket.gethostname(),
-                 socket.getfqdn(), "localhost"]
-    return {h.lower() for h in hosts if h}
+        hosts = [os.environ.get("COMPUTERNAME", ""), socket.gethostname(), socket.getfqdn()]
+    return {h.lower() for h in hosts if h and h.lower() != "localhost"}
 
 
-def target_ok(target: str) -> bool:
-    """目標服務名稱是不是指向本機。Chrome 會帶埠號（HTTP/主機:8000），只比主機名稱：
-    中繼來的驗證，主機名稱一定是攻擊者那台，埠號不影響判斷。"""
+def allowed_ports(server_port) -> set:
+    """可接受的埠號：本服務實際監聽的埠，加上 WINAUTH_PORTS（前面有反向代理、對外用別的埠時才設）。"""
+    ports = {str(server_port)} if server_port else set()
+    ports |= {p.strip() for p in os.environ.get("WINAUTH_PORTS", "").split(",") if p.strip().isdigit()}
+    return ports
+
+
+def target_ok(target: str, client_host: str = "", server_port=None, tls: bool = False) -> bool:
+    """瀏覽器簽進驗證資料的目標服務名稱（HTTP/主機[:埠]），是不是指向這個服務。
+
+    中繼（relay）的驗證，目標是受害者實際開的那個網址——攻擊者的主機或攻擊者開的埠，所以：
+    - 主機要是這台的名稱（電腦名稱、完整網域名稱或 WINAUTH_HOSTS）。
+      localhost 只在連線本身也來自這台（本機開 http://localhost:8000）時才收：在多人共用的
+      Windows 主機上，別人可以在那台開一個本機埠，騙同一台的同事點 http://localhost:<埠>，
+      再把驗證轉送過來——那種連線來自共用主機的位址，不是本機。
+    - 埠號要是本服務收到這個請求的埠或 WINAUTH_PORTS。瀏覽器開預設埠時不寫埠號，所以沒帶埠號＝
+      http 的 80／https 的 443，一樣要在允許的埠裡：服務跑在 8000 時，同一台主機上有人自己開 80、
+      騙人開 http://<主機>/ 再轉送過來，簽的是不帶埠號的 HTTP/<主機>，不能因為沒寫埠號就放行。
+    """
     t = (target or "").strip().lower()
     if not t.startswith("http/"):
         return False
-    host = t[5:]
-    if ":" in host:
+    host, port = t[5:], ""
+    if host.startswith("["):                            # IPv6 字面值 [::1]:8000
+        host, _, rest = host[1:].partition("]")
+        port = rest[1:] if rest.startswith(":") else ""
+    elif ":" in host:
         host, port = host.rsplit(":", 1)
-        if not port.isdigit():
-            return False
+    if not port:
+        port = "443" if tls else "80"
+    if not port.isdigit() or port not in allowed_ports(server_port):
+        return False
+    if host in LOOPBACK:
+        client = (client_host or "").lower()
+        if client.startswith("::ffff:"):               # 雙堆疊監聽時 IPv4 來源長這樣
+            client = client[7:]
+        return client in LOOPBACK
     return host in allowed_hosts()
 
 
@@ -356,10 +387,12 @@ def _sweep(now: float):
         _pending.pop(k)[1].close()
 
 
-def step(conn_key, header: str, tls: bool = False):
+def step(conn_key, header: str, tls: bool = False, server_port=None):
     """處理一次 Authorization 標頭。
 
+    conn_key：(用戶端 IP, 埠)，握手狀態綁在這條連線上；IP 也用來判斷 localhost 目標（見 target_ok）。
     tls：這個請求是不是走 HTTPS（是的話加通道綁定）。
+    server_port：本服務實際收到這個請求的埠（比對驗證目標裡的埠號）。
     回傳 ("challenge", 要放進 WWW-Authenticate 的值) 或 ("done", "網域\\帳號")。
     標頭格式不對、驗證失敗丟 WinAuthError。
     """
@@ -408,7 +441,7 @@ def step(conn_key, header: str, tls: bool = False):
         if not done:
             raise WinAuthError("Windows 驗證未完成")
         target = sc.client_target()
-        if not target_ok(target):
+        if not target_ok(target, str(conn_key[0]) if conn_key else "", server_port, tls):
             # 被轉送（中繼）的驗證，目標會是 cifs/攻擊者、HTTP/攻擊者；沒寫目標的也不收
             print(f"[auth] Windows 自動登入拒絕：驗證目標 {target or '（未提供）'} 不是本機")
             raise WinAuthError("驗證目標不是這台主機，已拒絕。請直接開本系統的網址登入", persistent=True)

@@ -858,6 +858,22 @@ def s12b_revision_guard():
     ok("舊頁面不能完成", lambda: call("POST", f"{b}/finish", {"revision": 99}).status == 409)
 
 
+def test_user(username, name, role, site_id):
+    """測試用的本機帳號（密碼同 admin），角色與工地每次都重設成指定的值。"""
+    ex("IF NOT EXISTS (SELECT 1 FROM users WHERE username=?) "
+       "INSERT INTO users (username, password_hash, display_name, role, active) "
+       "SELECT ?, password_hash, ?, ?, 1 FROM users WHERE username = 'admin'", username, username, name, role)
+    ex("UPDATE users SET role=?, site_id=?, active=1 WHERE username=?", role, site_id, username)
+    sess = new_session()
+    login(sess, username, "admin1234")
+    return sess
+
+
+def worker_session():
+    """同一個工地（CTX site）的另一個填報帳號：測「不是自己的單」的權限，不是工地隔離。"""
+    return test_user("worker", "別的帳號", "inspector", CTX["site"])
+
+
 def s12c_void_rules():
     global S
     base, F = _review_base(), REVIEW_F
@@ -865,11 +881,7 @@ def s12c_void_rules():
                 {**F, "description": "未結案", "dispositions": ["scheduled"], "due_date": "2026-11-10"}])
     cid = g(x, "coordination_id")
     call("POST", f"/api/findings/{g(x, 'finding_ids', 0)}/verify", {})
-    ex("IF NOT EXISTS (SELECT 1 FROM users WHERE username='worker') "
-       "INSERT INTO users (username, password_hash, display_name, role, active) "
-       "SELECT 'worker', password_hash, N'別的帳號', 'inspector', 1 FROM users WHERE username = 'admin'")
-    worker = new_session()
-    login(worker, "worker", "admin1234")
+    worker = worker_session()
     S = worker
     ok("別的帳號不能作廢", lambda: call("POST", f"/api/sign/coordination/{cid}/void", {"reason": "亂按"}).status == 403)
     ok("別的帳號不能修改", lambda: call("POST", f"/api/edit/coordination/{cid}",
@@ -1072,8 +1084,7 @@ def s14_sign_permissions():
     d = call("GET", b).data
     slots = g(d, "slots") or []
     call("POST", f"{b}/sign", {"slot_key": g(slots, 0, "key"), "signer_name": "主管甲", "image": png(201)})
-    worker = new_session()
-    login(worker, "worker", "admin1234")
+    worker = worker_session()
     S = worker
     ok("別的帳號不能清別人的簽名", lambda: call("POST", f"{b}/undo", {"slot_key": g(slots, 0, "key")}).status == 403)
     ok("別的帳號不能提前完成", lambda: call("POST", f"{b}/finish", {}).status == 403)
@@ -1353,11 +1364,112 @@ def s17_today_feed():
     ok("今日動態：未登入 401", lambda: anon("GET", "/api/today-feed").status == 401)
 
 
+def s19_site_scope():
+    """依工地隔離：別的工地的人看不到、改不到這個工地的缺失、單據、PDF、清單、看板與監視器；
+    同工地的人照常；沒綁工地的非管理員什麼都沒有。另含 /health、設備讀數、自動登入目標檢查。"""
+    global S
+    site = CTX["site"]
+    ex("IF NOT EXISTS (SELECT 1 FROM sites WHERE code='E2E-OTHER') "
+       "INSERT INTO sites (code, name, active, sort_order) VALUES ('E2E-OTHER', N'測試別的工地', 1, 999)")
+    other_site = q1("SELECT id FROM sites WHERE code='E2E-OTHER'")["id"]
+    # 這個工地（BD04）的一張協議表（直接送出、有 PDF）＋一筆限期缺失
+    S = ADMIN
+    co = call("POST", "/api/coordinations", {**_review_base(), "findings": [
+        {**REVIEW_F, "description": "隔離測試缺失", "dispositions": ["scheduled"], "due_date": "2026-12-31"}]}).data
+    cid, fid = g(co, "coordination_id"), g(co, "finding_ids", 0)
+    sign_finish(cid)
+    key = g(q1("SELECT pdf_path FROM coordinations WHERE id=?", cid), "pdf_path") or ""
+    pdf_url = "/uploads/" + key.replace("\\", "/").split("/uploads/")[-1].lstrip("/") if key else ""
+    outsider = test_user("outsider", "別工地的人", "safety", other_site)
+    mate = worker_session()
+    nosite = test_user("nosite", "沒綁工地", "inspector", None)
+
+    def as_(sess, method, p, body=None):
+        return raw_call(method, p, body, sess=sess)
+
+    ids = lambda sess: [x["id"] for x in (as_(sess, "GET", "/api/findings?days=3650").data or [])]  # noqa: E731
+    ok("隔離：同工地看得到缺失、別的工地看不到", lambda: fid in ids(mate) and fid not in ids(outsider)
+       and fid in ids(ADMIN), lambda: (fid, ids(outsider)[:5]))
+    ok("隔離：別的工地不能回報改善、覆驗（當作查無此缺失）",
+       lambda: as_(outsider, "POST", f"/api/findings/{fid}/fix", {"fix_note": "x"}).status == 404
+       and as_(outsider, "POST", f"/api/findings/{fid}/verify", {}).status == 404)
+    ok("隔離：不能替別的工地開缺失、填單",
+       lambda: as_(outsider, "POST", "/api/findings", {"site_id": site, "description": "x"}).status == 404
+       and as_(outsider, "POST", "/api/coordinations", {**_review_base(), "findings": []}).status == 404)
+    recs = lambda sess: [r["id"] for r in (g(as_(sess, "GET", "/api/records?from=2000-01-01").data, "rows") or [])
+                         if r["kind"] == "coordination"]  # noqa: E731
+    ok("隔離：已填單據清單只列自己工地", lambda: cid in recs(mate) and cid not in recs(outsider))
+    ok("隔離：別的工地開不了單據、PDF、PDF 檔",
+       lambda: as_(outsider, "GET", f"/api/sign/coordination/{cid}").status == 404
+       and as_(outsider, "GET", f"/api/coordinations/{cid}/pdf").status == 404
+       and as_(outsider, "GET", f"/api/edit/coordination/{cid}").status == 404
+       and (not pdf_url or as_(outsider, "GET", pdf_url).status == 404),
+       lambda: (as_(outsider, "GET", f"/api/sign/coordination/{cid}").status, pdf_url))
+    ok("隔離：同工地開得了 PDF 與 PDF 檔", lambda: as_(mate, "GET", f"/api/coordinations/{cid}/pdf").status == 200
+       and (not pdf_url or as_(mate, "GET", pdf_url).status == 200), pdf_url)
+    sites = lambda sess: [s["id"] for s in (as_(sess, "GET", "/api/sites").data or [])]  # noqa: E731
+    ok("隔離：工地清單只有自己的、沒綁工地的是空的、管理員是全部",
+       lambda: sites(outsider) == [other_site] and sites(nosite) == [] and {site, other_site} <= set(sites(ADMIN)))
+    ok("隔離：看板只開得了自己工地", lambda: as_(outsider, "GET", f"/api/board-data/{site}").status == 404
+       and as_(mate, "GET", f"/api/board-data/{site}").status == 200
+       and [s["id"] for s in as_(outsider, "GET", "/api/board-sites").data] == [other_site])
+    ok("隔離：別的工地的看板不帶出工務所的出工與門禁",
+       lambda: (lambda d: d["worklog"]["rows"] == [] and d["headcount"] is None)(
+           as_(outsider, "GET", f"/api/board-data/{other_site}").data))
+    ok("隔離：缺失概況只算自己工地", lambda: as_(outsider, "GET", "/api/findings/summary").data["open"]
+       == q1("SELECT COUNT(*) n FROM findings WHERE site_id=? AND status IN ('open','fixed')", other_site)["n"])
+    ok("隔離：預設清單、帶入出工只限自己工地",
+       lambda: as_(outsider, "GET", f"/api/form-options?site_id={site}").status == 404
+       and as_(outsider, "GET", f"/api/worklog/day?site_id={site}").data["rows"] == []
+       and as_(mate, "GET", f"/api/form-options?site_id={site}").status == 200)
+    ok("隔離：監視器是工務所共用，別的工地看不到、本工地看得到",
+       lambda: as_(outsider, "GET", "/api/cctv-hazards/library").status == 404
+       and as_(mate, "GET", "/api/cctv-hazards/library").status == 200)
+    ok("隔離：出工資料庫非管理員只看自己工地",
+       lambda: [s["code"] for s in as_(outsider, "GET", "/api/worklog/summary").data["sites"]] in ([], ["E2E-OTHER"]))
+    # 同一個工務所的工地互通：測試站要以 BUILDING_LABELS 把另一個工地代碼列進工務所（見 run 說明），
+    # 並以環境變數 E2E_GROUP_SITE 告訴這支程式是哪一個代碼；沒設就略過
+    group = os.environ.get("E2E_GROUP_SITE", "").strip()
+    name = "隔離：同一個工務所的另一棟看得到、改得到，別的工地仍看不到"
+    if not group:
+        skip(name, "沒設 E2E_GROUP_SITE（測試站要另以 BUILDING_LABELS 列入該工地代碼）")
+    else:
+        ex("IF NOT EXISTS (SELECT 1 FROM sites WHERE code=?) "
+           "INSERT INTO sites (code, name, active, sort_order) VALUES (?, N'測試同工務所另一棟', 1, 998)", group, group)
+        gsite = q1("SELECT id FROM sites WHERE code=?", group)["id"]
+        bldg2 = test_user("bldg2", "同工務所另一棟", "safety", gsite)
+        ok(name, lambda: fid in ids(bldg2) and cid in recs(bldg2)
+           and {site, gsite} <= set(sites(bldg2)) and other_site not in sites(bldg2)
+           and as_(bldg2, "GET", f"/api/coordinations/{cid}/pdf").status == 200
+           and as_(bldg2, "GET", f"/api/board-data/{site}").status == 200
+           and as_(bldg2, "GET", "/api/cctv-hazards/library").status == 200
+           and as_(mate, "GET", f"/api/board-data/{gsite}").status == 200
+           and as_(bldg2, "POST", f"/api/site-board/{site}/cctv-mode", {"mode": "alerts"}).status == 200
+           and fid not in ids(outsider),
+           lambda: (sites(bldg2), fid in ids(bldg2), cid in recs(bldg2)))
+    # 監視器確認時存的照片檔名有規則（日期-cctv-編號）：別的工地的人把檔名寫進自己的缺失，也不能「認領」
+    os.makedirs(os.path.join(UPLOAD_TEST, "photos"), exist_ok=True)
+    cctv_photo = "20990101-cctv-999999.jpg"
+    with open(os.path.join(UPLOAD_TEST, "photos", cctv_photo), "wb") as fh:
+        fh.write(bytes([0xFF, 0xD8, 0xFF, 0xE0]) + bytes(64) + bytes([0xFF, 0xD9]))   # 內容不重要，只看能不能開
+    claim = as_(outsider, "POST", "/api/findings", {"site_id": other_site, "description": "認領測試",
+                                                     "photo_before": f"/uploads/photos/{cctv_photo}"})
+    ok("隔離：監視器照片不能靠自己缺失的照片欄認領",
+       lambda: claim.status == 200 and as_(outsider, "GET", f"/uploads/photos/{cctv_photo}").status == 404
+       and as_(mate, "GET", f"/uploads/photos/{cctv_photo}").status == 200, lambda: claim.status)
+    ok("設備讀數要登入", lambda: anon("GET", "/api/v1/device/latest").status == 401
+       and raw_call("GET", "/api/v1/device/latest", sess=ADMIN).status == 200)
+    ok("健康檢查：資料庫名稱只給已登入的人", lambda: anon("GET", "/api/health").data.get("database") is None
+       and TEST_DB in str(raw_call("GET", "/api/health", sess=ADMIN).data.get("database")))
+    S = ADMIN
+
+
 SECTIONS = [s01_login, s02_worklog_push, s03_coordination_signing, s04_inspection_void, s05_legacy_flow,
             s06_learning, s07_worklog_day, s08_edit_coordination, s09_closed_finding_edit, s10_pipeline_audit,
             s11_multi_photo, s12a_pdf_per_revision, s12b_revision_guard, s12c_void_rules, s12d_dispositions,
             s12e_finish_failure, s12f_export_cursor, s12g_query_and_cache, s12h_completed_docs, s12i_misc,
-            s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review, s18_cctv_library, s17_today_feed]
+            s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review, s18_cctv_library,
+            s17_today_feed, s19_site_scope]
 
 
 def summary(note=""):
@@ -1389,9 +1501,11 @@ def main():
         print(f"ABORT 連到的資料庫是 {name}，不是 {TEST_DB}，不動任何資料")
         summary("aborted")
         return
-    # 2) 服務守門：測試站要活著，而且用的也是測試庫
+    # 2) 服務守門：測試站要活著，而且用的也是測試庫。/api/health 只對已登入的人回報資料庫名稱，
+    #    先用測試庫的 admin 登入（連到的若不是測試站，這組密碼登不進去，資料庫名稱空白 → 照樣中止）
     try:
-        h = requests.get(BASE + "/api/health", timeout=15, proxies={"http": None, "https": None}).json()
+        login(ADMIN, "admin", "admin1234")
+        h = ADMIN.get(BASE + "/api/health", timeout=15).json()
     except Exception as e:  # noqa: BLE001
         print(f"ABORT 測試站 {BASE} 沒有回應（{type(e).__name__}），不動任何資料")
         summary("aborted")

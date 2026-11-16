@@ -108,6 +108,11 @@ let seq = 0;   // 列的流水 id，只在本頁內有意義
   sel.innerHTML = sites.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   SITE_ID = sites.length ? sites[0].id : null;
   sel.onchange = () => { SITE_ID = parseInt(sel.value, 10); load(); };
+  if (!SITE_ID) {
+    // 依工地隔離：沒有看得到的工地（沒綁工地或工地已停用），說清楚而不是留一頁空白表單
+    document.getElementById('loadState').textContent = '這個帳號沒有可維護的工地，請洽管理員開通（綁定工地）';
+    document.getElementById('form').querySelectorAll('button, input, select, textarea').forEach(x => { x.disabled = true; });
+  }
   document.getElementById('addContact').onclick = () => addRow('contacts', {});
   document.getElementById('addSchedule').onclick = () => addRow('schedule', {});
   document.getElementById('addAnnouncement').onclick = () => addRow('announcements', {});

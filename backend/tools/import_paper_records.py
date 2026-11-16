@@ -27,7 +27,9 @@ import urllib.parse
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8010").rstrip("/")
-ACCOUNT = os.environ.get("IMPORT_USER", "safe01")
+# 要用管理員帳號：依工地隔離（app/site_scope.py）後，非管理員的 /api/sites 只有自己的工地、
+# 也不能替別的工地填單，補登各工地的紙本會在第一張就停下來
+ACCOUNT = os.environ.get("IMPORT_USER", "admin")
 PASSWORD = os.environ.get("IMPORT_PASS", "safe1234")
 USE_REAL = "--real" in sys.argv
 

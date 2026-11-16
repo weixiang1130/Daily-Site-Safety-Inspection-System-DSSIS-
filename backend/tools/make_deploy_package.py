@@ -361,13 +361,20 @@ def _feature_split(sec: str) -> tuple[str, str] | None:
 def previous_note(kind: str, base: str | None, note: Path) -> Path | None:
     """還沒送出的同種類 MIS02（含同版重打時即將被覆蓋的那一份）。差異包要基準相同才算——
     基準不同時「相對於基準改了什麼」整個不一樣，沿用反而誤導。"""
+    # 基準先看配對的包的檔名（SafetyOps_差異包_<基準>_<commit>.zip，不會被人改到）；
+    # 包已不在才讀 MIS02 內文的「版本」那一行
+    zip_base = {head: mid for k, mid, head, _pkg, _note in _pending() if k == kind}
     cands = []
     for p in OUT.glob(f"MIS02_{kind}_*.md"):
-        if not _MIS_RX.match(p.name):
+        m = _MIS_RX.match(p.name)
+        if not m:
             continue
         if base:
-            m = re.search(r"(?m)^- 版本：差異包，基準 (\S+) → ", p.read_text(encoding="utf-8"))
-            if not m or m.group(1) != base:
+            b = zip_base.get(m.group(2))
+            if b is None:
+                v = re.search(r"(?m)^- 版本：\W*差異包\W*，基準 (\S+) → ", p.read_text(encoding="utf-8"))
+                b = v.group(1) if v else None
+            if b != base:
                 continue
         cands.append(p)
     if note in cands:
@@ -375,21 +382,35 @@ def previous_note(kind: str, base: str | None, note: Path) -> Path | None:
     return max(cands, key=lambda p: p.stat().st_mtime, default=None)
 
 
-def carry_over(fresh: str, prev: Path, ref: str) -> tuple[str, str, bool]:
+def _pristine(prev: Path, base: str | None) -> str | None:
+    """上一份 MIS02 剛產生時（還沒人補寫）的樣子：用同一支產生器、以上一份的版本重算一次。
+    拿來判斷哪一段真的被人改過——四、五、七有產生器算出來、沒有提示字的行（設定鍵、資料庫有無異動、
+    回退要不要動資料庫），兩版之間這些行變了，不能當成「有人補寫」而把舊的沿用下去。算不出來回 None。"""
+    old_head = _MIS_RX.match(prev.name).group(2)
+    try:
+        am, dl = changes(base, old_head) if base else (files_at(old_head), [])
+        return mis02(old_head, base, am, dl, OUT / "pristine.zip")
+    except Exception:                               # noqa: BLE001  上一版已不在歷史上等
+        return None
+
+
+def carry_over(fresh: str, prev: Path, ref: str, pristine: str | None = None) -> tuple[str, str, bool]:
     """把上一份 MIS02 人工補寫的段落帶進新草稿。回（內容、給人看的一句狀態、有沒有帶不過來的人工內容）。
 
     重打包會重新產生 MIS02，補寫過的內容不帶過來就得每次重補（2026-11-11 一天重打六次）。
     - 一、三與六的通用驗證一律重新產生（版本、檔數、檔案清單每版不同）
-    - 二、四、五、七整段（含標題列）、六從「本次功能」起：補寫過就沿用；
-      還留著產生器的提示或與新草稿相同＝沒補過，用新草稿。例外是同一版重打：與新草稿不同就一定是人工改過，
-      提示還留著（補到一半）也沿用，不能蓋掉。不同版時補到一半的段落會重新產生，原文留在歸檔的那一份
+    - 二、四、五、七整段（含標題列）、六從「本次功能」起：被人改過就沿用。
+      「被人改過」＝和上一份剛產生時的原樣（pristine，見 _pristine）不同；補到一半（提示字還在）也算。
+      算不出原樣時退回舊規則：留著產生器的提示或與新草稿相同＝沒補過；同一版重打時與新草稿不同就算改過
     - 沿用的內容可能已經過時，**不能看起來像對過了**：檔頭註明沿用自哪一份；上一版之後的提交列在二的
-      「待補」；設定範本的鍵、app/db.py 在兩版之間有變時，在四、五加「待確認」。送出前這些記號要清光
+      「待補」；設定範本的鍵、app/db.py 在兩版之間有變時，在四、五（db.py 也包括七的回退說明）加「待確認」。
+      送出前這些記號要清光
     """
     old_head = _MIS_RX.match(prev.name).group(2)
     old, new = _sections(prev.read_text(encoding="utf-8")), _sections(fresh)
     if old is None or new is None:
         return fresh, f"{DRAFT_STATUS}；`{prev.name}` 的章節結構改過，無法自動沿用", True
+    orig = _sections(pristine) if pristine else None
 
     def hinted(text: str) -> bool:
         # 「> 」開頭的是待補／待確認記號（裡面有 commit 標題），不算產生器的提示
@@ -400,20 +421,23 @@ def carry_over(fresh: str, prev: Path, ref: str) -> tuple[str, str, bool]:
     except subprocess.CalledProcessError:
         same = False
 
-    def manual(o: str, f: str) -> bool:
-        # 同一版重打：新草稿就是上一份的原始草稿，只要不一樣就是人工改過——提示還留著（補到一半）也要沿用，
-        # 否則會被直接蓋掉。不同版：未補的段落本來就會不一樣（commit 清單不同），只能靠提示判斷
+    def manual(o: str, f: str, p: str | None) -> bool:
+        if p is not None:
+            # 和上一份剛產生時的原樣比：不一樣才是人改過（產生器算出來的行在兩版之間變了，不算）
+            return o.strip() != p.strip()
+        # 算不出原樣時：同一版重打，新草稿就是原樣；不同版只能靠提示字判斷
         return o.strip() != f.strip() and (same or not hinted(o))
 
     kept, carried, lost = dict(new), [], False
     for n in "二四五七":
-        if manual(old[n], new[n]):
+        if manual(old[n], new[n], orig[n] if orig else None):
             kept[n] = old[n]
             carried.append(n)
     o6, n6 = _feature_split(old["六"]), _feature_split(new["六"])
+    p6 = _feature_split(orig["六"]) if orig else None
     if o6 is None:
         lost = old["六"].strip() != new["六"].strip()       # 找不到「本次功能」那一行：整段改過，帶不過來
-    elif manual(o6[1], n6[1]):
+    elif manual(o6[1], n6[1], p6[1] if p6 else None):
         kept["六"] = n6[0] + o6[1]
         carried.append("六")
     if not carried:
@@ -446,6 +470,9 @@ def carry_over(fresh: str, prev: Path, ref: str) -> tuple[str, str, bool]:
         marks += 1
     if db and "五" in carried:
         append("五", [f"> **待確認（app/db.py 在 {old_head} 之後有異動；對過這一段的資料表與欄位說明後刪掉本行）**"])
+        marks += 1
+    if db and "七" in carried:
+        append("七", [f"> **待確認（app/db.py 在 {old_head} 之後有異動；對過這一段「資料庫」的回退說明後刪掉本行）**"])
         marks += 1
 
     names = "、".join(carried)
@@ -524,13 +551,14 @@ def main() -> int:
     # 先讀上一份再寫：同版重打時上一份就是即將被覆蓋的這個檔
     prev = previous_note(kind, None if args.full else base, note)
     if prev is not None:
-        text, status, lost = carry_over(text, prev, args.ref)
-        if lost and prev == note:
-            # 同版重打又帶不過來：原檔先移進歸檔，不能直接蓋掉人工補寫的內容
-            saved = _to_archive(prev, _ledger().parent)
-            _write_ledger([f"| {saved} | {_desc(kind, stamp if args.full else base, head)} | "
-                           f"同版重打，補寫內容無法自動沿用，原檔另存（{datetime.now():%Y-%m-%d}） |"])
-            status += f"；原檔另存為 已交付歸檔/{saved}"
+        text, status, lost = carry_over(text, prev, args.ref, _pristine(prev, None if args.full else base))
+    if note.exists() and note.read_text(encoding="utf-8") != text:
+        # 同名的 MIS02（同一天同一版重打）一定是重新產生、不是沿用全部：一、三、檔頭等一律重算，
+        # 人在那幾段改的（例如勾好的環境）或帶不過來的內容，蓋掉前先另存一份進歸檔
+        saved = _to_archive(note, _ledger().parent)
+        _write_ledger([f"| {saved} | {_desc(kind, stamp if args.full else base, head)} | "
+                       f"同版重打前的原檔另存（{datetime.now():%Y-%m-%d}） |"])
+        status += f"；重打前的原檔另存為 已交付歸檔/{saved}"
     note.write_text(text, encoding="utf-8")
     supersede(kind, pkg, note, head, args.why or "")
     print(f"{kind}：{pkg.name}（{len(paths)} 個檔案，{pkg.stat().st_size / 1048576:.1f} MB）")

@@ -5,6 +5,7 @@
     uvicorn app.main:app --host 0.0.0.0 --port 8000
 """
 import base64
+import hmac
 import json
 import os
 import re
@@ -38,7 +39,7 @@ from .heat_guidance import heat_guidance
 from .cold_guidance import YELLOW as COLD_AT, cold_guidance  # noqa: E402
 from .noise_guidance import noise_guidance, period_alarms
 from .work_hazards import guide_of, hazards_of
-from . import cctv, cctv_hazards, cctv_library
+from . import cctv, cctv_hazards, cctv_library, site_scope
 from .db import (
     UPLOAD_DIR,
     BASE_DIR, CctvSnapshot, Coordination, CoordinationAttendee, DeviceReading, Finding, FormItem,
@@ -201,7 +202,10 @@ class IdleSessionMiddleware(BaseHTTPMiddleware):
                 path = request.url.path
                 if request.method != "GET" or path == "/" or path.endswith(".html"):
                     sess["seen"] = now
-                if path.startswith("/api/") and now - (sess.get("chk") or 0) > SESSION_RECHECK_SECONDS:
+                # 上傳檔（/uploads/）也要重查：檔案權限依角色與工地判斷，只在 /api/ 重查的話，
+                # 被停用或改綁工地的人避開 /api/ 就能用舊的權限一直開檔案
+                if (path.startswith(("/api/", "/uploads/"))
+                        and now - (sess.get("chk") or 0) > SESSION_RECHECK_SECONDS):
                     try:
                         fresh = await run_in_threadpool(_reload_session_user, sess["user"]["id"])
                     except Exception as e:              # noqa: BLE001
@@ -262,18 +266,26 @@ app.add_middleware(
 from .deps import get_db, need_login  # noqa: E402  搬自雲端的路由模組也用同一份
 
 
+def _board_user(request: Request):
+    """看板類路由的登入者：要登入（免登入模式下匿名也行，匿名＝看得到全部工地，見 site_scope）。"""
+    if not PUBLIC_DASHBOARD:
+        return need_login(request)
+    return current_user(request)
+
+
 @app.get("/api/board-sites")
 def board_sites(request: Request, db: Session = Depends(get_db)):
-    if not PUBLIC_DASHBOARD:
-        need_login(request)
+    user = _board_user(request)
+    q = site_scope.filter_site(db.query(Site).filter(Site.active == True),  # noqa: E712
+                               Site.id, user, anonymous_all=PUBLIC_DASHBOARD)
     return [{"id": s.id, "code": s.code, "name": s.name}
-            for s in db.query(Site).filter(Site.active == True).order_by(Site.sort_order, Site.id)]
+            for s in q.order_by(Site.sort_order, Site.id)]
 
 
 @app.get("/api/site-board/{site_id}")
 def read_site_board(site_id: int, request: Request, db: Session = Depends(get_db)):
-    if not PUBLIC_DASHBOARD:
-        need_login(request)
+    user = _board_user(request)
+    site_scope.need_site(user, site_id, "工地", anonymous_all=PUBLIC_DASHBOARD)
     site = db.get(Site, site_id)
     if not site or not site.active:
         raise HTTPException(404, "工地不存在或已停用")
@@ -282,14 +294,21 @@ def read_site_board(site_id: int, request: Request, db: Session = Depends(get_db
     return result
 
 
+def _need_board_editor(session, user, site_id: int) -> None:
+    """看板設定的維護權限：管理員，或看得到這個工地的職安人員、主管（同一個工務所的工地互通，見 site_scope）。
+    角色與是否停用以資料庫為準（session 最多晚 60 秒）。"""
+    if not user or not user.active or not (user.role == "admin" or (
+            user.role in ("safety", "manager")
+            and site_scope.allowed({"role": user.role, "site_id": user.site_id}, site_id))):
+        raise HTTPException(403, "僅管理員或所屬工地（含同一工務所）的職安人員、主管可維護")
+
+
 @app.post("/api/site-board/{site_id}")
 def save_site_board(site_id: int, request: Request, payload: dict = Body(...),
                     db: Session = Depends(get_db)):
     session = need_login(request)
     user = db.get(User, session["id"])
-    if not user or not user.active or not (user.role == "admin" or
-            (user.role in ("safety", "manager") and user.site_id == site_id)):
-        raise HTTPException(403, "僅管理員或所屬工地的職安人員、主管可維護")
+    _need_board_editor(session, user, site_id)
     if os.environ.get("CLOUD_API_URL", "").strip():
         raise HTTPException(409, "請至雲端填報站維護，設定將隨表單同步帶回")
     site = db.get(Site, site_id)
@@ -323,9 +342,7 @@ def save_board_cctv_mode(site_id: int, request: Request, payload: dict = Body(..
     """看板監視器格的預設顯示。地端專屬設定，看板其他設定改在雲端維護時也照樣能在這裡存。"""
     session = need_login(request)
     user = db.get(User, session["id"])
-    if not user or not user.active or not (user.role == "admin" or
-            (user.role in ("safety", "manager") and user.site_id == site_id)):
-        raise HTTPException(403, "僅管理員或所屬工地的職安人員、主管可維護")
+    _need_board_editor(session, user, site_id)
     if not cctv.snap_configured():
         raise HTTPException(404, "這台主機沒有設定監視器")
     mode = payload.get("mode")
@@ -453,28 +470,32 @@ def board_data(site_id: int, request: Request, db: Session = Depends(get_db)):
     看板每分鐘輪詢一次，一次呼叫拿齊五個區塊（環境、缺失統計、出工、
     無災害工時、職安新知），不讓牆面打五支 API。
     """
-    if not PUBLIC_DASHBOARD:
-        need_login(request)
+    user = _board_user(request)
+    site_scope.need_site(user, site_id, "工地", anonymous_all=PUBLIC_DASHBOARD)
     site = db.get(Site, site_id)
     if not site or not site.active:
         raise HTTPException(404, "工地不存在或已停用")
     today = date.today()
+    # 出工、門禁、列控表、測站是工務所共用的來源：只放在工務所涵蓋的工地看板上，
+    # 別的工地看板不能帶出這個工務所的出工名單（見 site_scope）
+    shared = site_scope.site_in_project(site)
 
     # 環境：看板固定顯示主場站的測站；主場站對不到就退而取危害最高的一站
-    env_all = environment_snapshot(db)
+    env_all = environment_snapshot(db) if shared else []
     primary_code = BRANDING["primary_site_code"]
     station = next((s for s in env_all if s["site_code"] == primary_code),
                    env_all[0] if env_all else None)
 
-    # 缺失統計：與首頁 /api/findings/summary 同一份、同一口徑（不分工地、
-    # 不設時間窗）——同一間工務所兩個螢幕不能對同一個標籤給兩種數字
-    stats = finding_stats(db)
+    # 缺失統計：與首頁 /api/findings/summary 同一份、同一口徑（不設時間窗）——
+    # 同一間工務所兩個螢幕不能對同一個標籤給兩種數字。管理員不分工地，其他人只算自己的工地
+    stats = finding_stats(db, site_scope.scope(user, anonymous_all=PUBLIC_DASHBOARD))
 
     # 本日出工（工務所 LINE 出工回報，collectors/worklog.py 解析落地）
-    wl, worklog = worklog_section(db, today)
+    wl, worklog = worklog_section(db, today) if shared else ([], {
+        "date": today.isoformat(), "total": 0, "late": [], "rows": []})
 
     # 今日作業危害告知：出工＋列控表今日進行中的葉工項
-    hazards = hazards_section(wl, planned_tasks(db, today))
+    hazards = hazards_section(wl, planned_tasks(db, today) if shared else [])
 
     # 無災害紀錄以「天」計：起算日當天算第 1 天，逐日累計；起算日
     # （出過事就改成復工日重算）與起算前已累計天數由看板維護頁提供。
@@ -495,7 +516,7 @@ def board_data(site_id: int, request: Request, db: Session = Depends(get_db)):
     lm_end = first_this - timedelta(days=1)
     lm = (db.query(func.coalesce(func.sum(WorkLog.headcount), 0))
           .filter(WorkLog.report_date >= lm_end.replace(day=1),
-                  WorkLog.report_date <= lm_end).scalar())
+                  WorkLog.report_date <= lm_end).scalar()) if shared else 0
     record = {
         "days": days,
         "last_month_mandays": int(lm or 0),
@@ -508,7 +529,7 @@ def board_data(site_id: int, request: Request, db: Session = Depends(get_db)):
             "station": station, "stats": stats, "worklog": worklog,
             "record": record, "hazards": hazards, "news": news, "board": board,
             # 門禁在場人數（地端才有：設備在公司內網）；沒有讀數就是 None
-            "headcount": gate_headcount(db, primary_code)}
+            "headcount": gate_headcount(db, primary_code) if shared else None}
 
 
 def clean_building(payload: dict):
@@ -599,6 +620,12 @@ def login_note(request: Request):
     return {"note": request.session.pop("login_note", None)}
 
 
+def _server_port(request: Request):
+    """本服務實際收到這個請求的埠（監聽 socket 的埠，不是用戶端可以亂填的 Host 標頭）。"""
+    server = request.scope.get("server")
+    return server[1] if server and len(server) > 1 else None
+
+
 @app.get("/api/login/windows")
 def login_windows(request: Request, next: str = "/static/home.html"):
     """用目前登入 Windows 的公司帳號自動登入（NTLM，見 app/winauth.py）。"""
@@ -612,7 +639,8 @@ def login_windows(request: Request, next: str = "/static/home.html"):
         return _winauth_401(target, {"WWW-Authenticate": "NTLM"})
     client = request.scope.get("client") or ("?", 0)
     try:
-        kind, value = winauth.step(tuple(client), header, tls=request.url.scheme == "https")
+        kind, value = winauth.step(tuple(client), header, tls=request.url.scheme == "https",
+                                   server_port=_server_port(request))
     except winauth.WinAuthError as e:
         print(f"[auth] Windows 自動登入失敗：{e}")
         # 不回 401＋WWW-Authenticate：瀏覽器會改跳帳密視窗、一直重跳。直接帶去帳號密碼登入
@@ -661,7 +689,7 @@ def whoami_windows(request: Request):
                                 "或這台不是公司電腦）", {"WWW-Authenticate": "NTLM"})
     try:
         kind, value = winauth.step(tuple(request.scope.get("client") or ("?", 0)), header,
-                                   tls=request.url.scheme == "https")
+                                   tls=request.url.scheme == "https", server_port=_server_port(request))
     except winauth.WinAuthError as e:
         return stage1_fail(403, str(e))
     if kind == "challenge":
@@ -715,15 +743,14 @@ def whoami(request: Request, db: Session = Depends(get_db), user=Depends(need_lo
 def list_sites(db: Session = Depends(get_db), user=Depends(need_login)):
     # 布林欄位一律用 == True；.is_(True) 在 SQL Server 會編譯成不合法的 `IS 1`
     #
-    # 一律回傳完整清單。「填報只列主場站」是填報頁自己的事
-    # （frontend/common.js 的 fillableSites）——這個端點同時供缺失清單／
-    # 儀表板的瀏覽篩選與匯入工具查工地主檔，在這裡過濾會讓那些消費者
-    # 拿到殘缺的主檔（實測害補登工具跟 e2e 測試直接掛）。
+    # 「填報只列主場站」是填報頁自己的事（frontend/common.js 的 fillableSites），這裡不過濾。
+    # 但依工地隔離（site_scope，2026-11-13）：管理員拿完整主檔（匯入、補登工具要用管理員帳號）；
+    # 其他人只有自己綁的工地——選得到別的工地，送出也會被擋，不如一開始就不列
     # department、sort_order：前端工地下拉依事業處分組、依排序顯示（同雲端 /api/sites）
+    q = site_scope.filter_site(db.query(Site).filter(Site.active == True), Site.id, user)  # noqa: E712
     return [{"id": s.id, "code": s.code, "name": s.name, "department": s.department,
              "sort_order": s.sort_order or 0}
-            for s in db.query(Site).filter(Site.active == True)  # noqa: E712
-            .order_by(Site.sort_order, Site.id).all()]
+            for s in q.order_by(Site.sort_order, Site.id).all()]
 
 
 @app.get("/api/vendors")
@@ -798,8 +825,8 @@ def get_form(form_code: str, db: Session = Depends(get_db), user=Depends(need_lo
 @app.get("/api/findings")
 def list_findings(site_id: int = None, status: str = None, overdue: bool = False,
                   days: int = 30, db: Session = Depends(get_db), user=Depends(need_login)):
-    q = db.query(Finding).filter(
-        Finding.found_at >= datetime.now() - timedelta(days=days))
+    q = site_scope.filter_site(db.query(Finding).filter(
+        Finding.found_at >= datetime.now() - timedelta(days=days)), Finding.site_id, user)
     if site_id:
         q = q.filter(Finding.site_id == site_id)
     # 未結案、逾期都要在 LIMIT 之前篩：先取 500 筆再篩，舊的未結案會被截掉、
@@ -849,8 +876,13 @@ def create_finding(payload: dict = Body(...), db: Session = Depends(get_db),
                    user=Depends(need_login)):
     action = payload.get("action_type", "onsite")
     due = payload.get("due_date")
+    try:
+        site_id = int(payload["site_id"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "請選擇工地")
+    site_scope.need_site(user, site_id, "工地")
     f = Finding(
-        site_id=int(payload["site_id"]), building=clean_building(payload),
+        site_id=site_id, building=clean_building(payload),
         source=payload.get("source", "audit"),
         found_at=datetime.now(), location=payload.get("location"),
         hazard_code=payload.get("hazard_code", "OTHER"),
@@ -882,7 +914,7 @@ def _guard_cloud_finding(f) -> None:
 def fix_finding(fid: int, payload: dict = Body(...), db: Session = Depends(get_db),
                 user=Depends(need_login)):
     f = db.get(Finding, fid)
-    if not f:
+    if not f or not site_scope.allowed(user, f.site_id):
         raise HTTPException(404, "查無此缺失")
     _guard_cloud_finding(f)
     note = str(payload.get("fix_note") or "").strip()
@@ -908,7 +940,7 @@ def verify_finding(fid: int, db: Session = Depends(get_db), user=Depends(need_lo
     if user["role"] not in ("safety", "manager", "admin"):
         raise HTTPException(403, "僅職安人員或主管可複驗")
     f = db.get(Finding, fid)
-    if not f:
+    if not f or not site_scope.allowed(user, f.site_id):
         raise HTTPException(404, "查無此缺失")
     _guard_cloud_finding(f)
     # 只能對「待複驗」的缺失按（同雲端）：另一人剛退回、或還在改善中的，
@@ -933,7 +965,7 @@ def reject_finding(fid: int, payload: dict = Body(...), db: Session = Depends(ge
     if len(reason) > 200:
         raise HTTPException(400, "原因請在 200 字以內")
     f = db.get(Finding, fid)
-    if not f:
+    if not f or not site_scope.allowed(user, f.site_id):
         raise HTTPException(404, "查無此缺失")
     _guard_cloud_finding(f)
     if f.status != "fixed":
@@ -978,8 +1010,26 @@ async def upload_photo(file: UploadFile = File(...), user=Depends(need_login)):
 def _cctv_gate(request: Request):
     if not cctv.snap_configured():
         raise HTTPException(status_code=404, detail="這台主機沒有設定監視器截圖")
-    if not PUBLIC_DASHBOARD and not current_user(request):
+    user = current_user(request)
+    if not PUBLIC_DASHBOARD and not user:
         raise HTTPException(status_code=401, detail="請先登入")
+    # 監視器是工務所共用的來源：綁在工務所涵蓋的工地（或管理員）才看得到（site_scope）
+    if user and user.get("role") != site_scope.ADMIN:
+        with SessionLocal() as db:
+            if not site_scope.sees_project(db, user):
+                raise HTTPException(status_code=404, detail="這個工地沒有監視器")
+
+
+def _cctv_site_writer(db: Session, user) -> None:
+    """確認屬實會在監視器所在的工地開缺失、排除會記在那個工地的判讀上：要看得到那個工地才能做
+    （管理員、或同一個工務所的人——工務所的工地互通，見 site_scope）。"""
+    if not _is_cctv_site_writer(db, user):
+        raise HTTPException(status_code=403, detail="監視器屬於另一個工地，請由該工地的人員查核")
+
+
+def _is_cctv_site_writer(db: Session, user) -> bool:
+    site = db.query(Site).filter(Site.code == cctv.snap_site_code()).first()
+    return site_scope.allowed(user, site.id if site else None)
 
 
 def _logged_in(request: Request) -> bool:
@@ -1129,7 +1179,7 @@ def cctv_hazards_checks(request: Request, site_id: Optional[int] = None,
     return {"site_code": a["site_code"], "pending": a["items"],
             "suppressed": a["suppressed"],
             "handled": cctv_hazards.handled_today(db, site_id=site_id),
-            "can_dismiss": user.get("role") in cctv_hazards.CHECK_ROLES}
+            "can_dismiss": user.get("role") in cctv_hazards.CHECK_ROLES and _is_cctv_site_writer(db, user)}
 
 
 @app.post("/api/cctv-hazards/finding/{finding_id}/confirm")
@@ -1137,6 +1187,7 @@ def cctv_hazards_confirm(finding_id: int, request: Request, payload: dict = Body
                          db: Session = Depends(get_db), user=Depends(need_login)):
     """現場確認屬實：開立正式缺失（地端，source=cctv）。"""
     _cctv_gate(request)
+    _cctv_site_writer(db, user)
     try:
         fd = cctv_hazards.confirm(db, finding_id, payload, user)
     except LookupError as e:
@@ -1153,6 +1204,7 @@ def cctv_hazards_dismiss(finding_id: int, request: Request, payload: dict = Body
     _cctv_gate(request)
     if user.get("role") not in cctv_hazards.CHECK_ROLES:
         raise HTTPException(status_code=403, detail="僅職安人員或主管可以排除")
+    _cctv_site_writer(db, user)
     try:
         cctv_hazards.dismiss(db, finding_id, payload, user)
     except LookupError as e:
@@ -1215,7 +1267,7 @@ def cctv_hazards_library_csv(request: Request, date_from: Optional[str] = None,
                          cctv_library.CSV_HEADER, cctv_library.csv_rows(db, **f))
 
 
-def finding_stats(db: Session) -> dict:
+def finding_stats(db: Session, site_ids=None) -> dict:
     """今日新增／未結案／逾期三個彙總數字，COUNT 聚合、不撈整表。
 
     首頁與工地看板共用同一份，同一個標籤在兩個螢幕上才不會是兩種數字。
@@ -1223,17 +1275,23 @@ def finding_stats(db: Session) -> dict:
     反而讓拖最久的那筆先從牆上消失。
     逾期條件須與 Finding.is_overdue 一致（限期改善、有期限、未複驗
     結案、期限已過）——改其中一邊時另一邊要跟上。
+    site_ids：None＝全部工地（管理員）；其他＝只算這些工地（site_scope.scope 的值，空集合＝沒有）。
     """
     today = date.today()
     day_start = datetime(today.year, today.month, today.day)
     count = func.count(Finding.id)
+    def q():
+        base = db.query(count)
+        if site_ids is None:
+            return base
+        return base.filter(Finding.site_id.in_(sorted(site_ids))) if site_ids else base.filter(Finding.id == -1)
     return {
         # 今天新填的。作業日期不行：多數的單隔天才補填，永遠算不進「今日」
-        "findings_today": db.query(count)
+        "findings_today": q()
             .filter(Finding.created_at >= day_start).scalar() or 0,
-        "open": db.query(count)
+        "open": q()
             .filter(Finding.status.in_(("open", "fixed"))).scalar() or 0,
-        "overdue": db.query(count)
+        "overdue": q()
             .filter(Finding.action_type == "scheduled",
                     Finding.due_date.isnot(None),
                     ~Finding.status.in_(("verified", "closed")),
@@ -1270,7 +1328,9 @@ def findings_analytics(days: int = 30, site_id: int = None, db: Session = Depend
                        user=Depends(need_login)):
     """首頁「缺失分析」三張圖。只有地端有（branding.analytics）。"""
     days = max(1, min(days, 365))
-    q = db.query(Finding).filter(Finding.found_at >= datetime.now() - timedelta(days=days))
+    q = site_scope.filter_site(
+        db.query(Finding).filter(Finding.found_at >= datetime.now() - timedelta(days=days)),
+        Finding.site_id, user)
     if site_id:
         q = q.filter(Finding.site_id == site_id)
     out = finding_breakdown(q.all(), date.today())
@@ -1294,7 +1354,7 @@ def today_feed(db: Session = Depends(get_db), user=Depends(need_login)):
             items.append({"at": at.isoformat(timespec="seconds"), "time": at.strftime("%H:%M"),
                           "kind": kind, "tone": tone, "text": text, "href": href})
 
-    rows = (db.query(Finding).options(joinedload(Finding.site))
+    rows = (site_scope.filter_site(db.query(Finding).options(joinedload(Finding.site)), Finding.site_id, user)
             .filter((Finding.created_at >= lo) | (Finding.fixed_at >= lo) | (Finding.verified_at >= lo))
             .order_by(func.coalesce(Finding.verified_at, Finding.fixed_at, Finding.created_at).desc())
             .limit(200).all())
@@ -1311,7 +1371,7 @@ def today_feed(db: Session = Depends(get_db), user=Depends(need_login)):
             add(f.fixed_at, "fixed", "neutral", f"回報改善 {no}・{what}", "/static/findings.html?status=fixed")
         add(f.verified_at, "verified", "ok", f"複驗結案 {no}・{what}", "/static/findings.html?status=closed")
 
-    if cctv.snap_configured():
+    if cctv.snap_configured() and site_scope.sees_project(db, user):
         sevname = {3: "高", 2: "中"}
         # 每張截圖只算第一次判讀：判讀規則改版會把近 7 天的截圖整批重判，不能每次都冒出一堆「今天的初判」
         first = (db.query(CctvHazardReview.snapshot_id, func.min(CctvHazardReview.id).label("rid"))
@@ -1343,12 +1403,14 @@ def today_feed(db: Session = Depends(get_db), user=Depends(need_login)):
             add(c.checked_at, "check", "neutral", "監視器查核：排除一項初判", "/static/findings.html#cc")
 
     titles = dict(db.query(FormTemplate.form_code, FormTemplate.title).all())
-    for i in (db.query(Inspection).filter(Inspection.submitted_at >= lo, Inspection.submitted_at < hi)
+    for i in (site_scope.filter_site(db.query(Inspection), Inspection.site_id, user)
+              .filter(Inspection.submitted_at >= lo, Inspection.submitted_at < hi)
               .order_by(Inspection.submitted_at.desc()).limit(60)):
         add(i.submitted_at, "form", "neutral",
             f"自主檢查表送出：{titles.get(i.form_code, i.form_code)}{f'（{i.building}）' if i.building else ''}"
             f"{f'，不合格 {i.fail_count} 項' if i.fail_count else ''}", "/static/records.html")
-    for c in (db.query(Coordination).filter(Coordination.submitted_at >= lo, Coordination.submitted_at < hi)
+    for c in (site_scope.filter_site(db.query(Coordination), Coordination.site_id, user)
+              .filter(Coordination.submitted_at >= lo, Coordination.submitted_at < hi)
               .order_by(Coordination.submitted_at.desc()).limit(60)):
         add(c.submitted_at, "form", "neutral",
             f"協議巡視紀錄送出{f'（{c.building}）' if c.building else ''}", "/static/records.html")
@@ -1362,9 +1424,9 @@ def findings_summary(db: Session = Depends(get_db), user=Depends(need_login)):
     """首頁「缺失概況」的三個數字。
 
     與雲端同名同結構：首頁兩邊共用同一份程式碼，端點不一致就得在前端分岔。
-    只要三個數字，COUNT 聚合即可。
+    只要三個數字，COUNT 聚合即可。管理員是全部工地，其他人是自己的工地（site_scope）。
     """
-    return finding_stats(db)
+    return finding_stats(db, site_scope.scope(user))
 
 
 def environment_snapshot(db: Session, site_by_id: dict = None,
@@ -1492,7 +1554,9 @@ def ingest_device(request: Request, payload: dict = Body(...),
     if not INGEST_TOKENS:
         raise HTTPException(status_code=503,
                             detail="未設定 INGEST_TOKENS，推送端點停用")
-    if INGEST_TOKENS.get(vendor_code) != token:
+    expected = INGEST_TOKENS.get(vendor_code) if isinstance(vendor_code, str) else None
+    # 定時比對（compare_digest）；設定裡權杖是空字串的廠商一律不收，不能用空標頭混過去
+    if not expected or not hmac.compare_digest(str(expected).encode(), token.encode()):
         raise HTTPException(401, "廠商權杖驗證失敗")
 
     site = db.query(Site).filter(Site.code == payload.get("site_code")).first()
@@ -1512,9 +1576,12 @@ def ingest_device(request: Request, payload: dict = Body(...),
 
 
 @app.get("/api/v1/device/latest")
-def device_latest(site_code: str = None, device_type: str = None, limit: int = 50,
+def device_latest(request: Request, site_code: str = None, device_type: str = None, limit: int = 50,
                   db: Session = Depends(get_db)):
-    q = db.query(DeviceReading)
+    """設備最新讀數。要登入：讀數含門禁人數、告警文字，原本不用登入、內網任何人都查得到。"""
+    user = need_login(request)
+    limit = max(1, min(int(limit), 500))
+    q = site_scope.filter_code(db.query(DeviceReading), DeviceReading.site_code, db, user)
     if site_code:
         q = q.filter(DeviceReading.site_code == site_code)
     if device_type:
@@ -1539,7 +1606,7 @@ def root():
 # 內網任何人拿到網址就能看——雲端版有登入把關，地端必須比照。
 # 網址形狀維持 /uploads/...，既有的資料庫路徑不必改。
 @app.get("/uploads/{subpath:path}")
-def serve_upload(subpath: str, user=Depends(need_login)):
+def serve_upload(subpath: str, db: Session = Depends(get_db), user=Depends(need_login)):
     # 磁碟代號（C:、網路磁碟機 Z:）直接擋：網址只會是上傳目錄內的相對路徑
     if ":" in subpath:
         raise HTTPException(status_code=404, detail="檔案不存在")
@@ -1547,7 +1614,8 @@ def serve_upload(subpath: str, user=Depends(need_login)):
     # 網址帶 %5C%5Chost%5Cshare 時不會變成 UNC 路徑、讓伺服器去連外部主機（洩漏 NTLM）；
     # realpath 之後驗證前綴，.. 與符號連結都繞不出上傳目錄
     full = forms_flow._upload_abs("/uploads/" + subpath)
-    if not full or not os.path.isfile(full):
+    # 依工地隔離：別的工地的 PDF、照片、簽名一律當作不存在（forms_flow.upload_visible）
+    if not full or not os.path.isfile(full) or not forms_flow.upload_visible(db, user, "/uploads/" + subpath):
         raise HTTPException(status_code=404, detail="檔案不存在")
     return FileResponse(full)
 
@@ -1667,19 +1735,27 @@ def brand_asset(name: str):
 
 
 @app.get("/api/branding")
-def branding():
+def branding(request: Request):
     """品牌識別。前端據此渲染版頭，公司名稱不寫死在程式碼或版控中。
-    logo：有沒有放公司標誌檔（版頭才去要圖；沒放就顯示公司名稱文字）。"""
-    return {**BRANDING, "logo": all(os.path.isfile(os.path.join(BRAND_DIR, f))
-                                    for f in BRAND_FILES.values())}
+    logo：有沒有放公司標誌檔（版頭才去要圖；沒放就顯示公司名稱文字）。
+    cctv_hazards 依登入者：監視器是工務所共用，別的工地的人不顯示監視器入口（site_scope）。"""
+    out = {**BRANDING, "logo": all(os.path.isfile(os.path.join(BRAND_DIR, f))
+                                   for f in BRAND_FILES.values())}
+    user = current_user(request)
+    if out.get("cctv_hazards") and user and user.get("role") != site_scope.ADMIN:
+        with SessionLocal() as db:
+            out["cctv_hazards"] = site_scope.sees_project(db, user)
+    return out
 
 
 @app.get("/health")
 @app.get("/api/health")
-def health(db: Session = Depends(get_db)):
+def health(request: Request, db: Session = Depends(get_db)):
     """健康檢查：確認資料庫連得上、模板已匯入。不用登入（資訊處監控探測用；/health 與 /api/health 同一支）。
     version＝部署包的版本（VERSION.txt，開發機沒有）；config_warnings＝上線組態警告數，詳細看服務日誌；
-    schema_problems＝啟動時補不上的資料庫結構數（應為 0；不是 0 多半是服務帳號沒有改結構權限，見 server.log）。"""
+    schema_problems＝啟動時補不上的資料庫結構數（應為 0；不是 0 多半是服務帳號沒有改結構權限，見 server.log）。
+    database（資料庫主機與名稱）只給已登入的人：內網任何人都打得到這支，不必讓他們知道資料庫在哪台。
+    不用「連線來自本機」判斷：同一台主機用電腦名稱連進來不是 127.0.0.1，前面有反向代理時大家又都像本機。"""
     from .config_guard import app_env, check
     from .db import SCHEMA_PROBLEMS
     vf = os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), "VERSION.txt")
@@ -1693,7 +1769,7 @@ def health(db: Session = Depends(get_db)):
         "app_env": app_env(),
         "config_warnings": len(danger) + len(warn),
         "schema_problems": len(SCHEMA_PROBLEMS),
-        "database": db_info(),
+        "database": db_info() if _logged_in(request) else None,
         "form_templates": db.query(func.count(FormTemplate.form_code)).scalar(),
         "form_items": db.query(func.count(FormItem.id)).scalar(),
         "findings": db.query(func.count(Finding.id)).scalar(),

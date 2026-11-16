@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .db import FormOption, Site, WorklogReport
+from . import site_scope
 from .deps import get_db, need_forms_onprem, need_login
 from .form_options import (
     UNNAMED_VENDOR, _jstr, _now, _s, clean_person, clean_task_text, js_parse_int, js_slice,
@@ -23,9 +24,14 @@ from .form_options import (
 router = APIRouter()
 
 
-def _code_or_404(db: Session, site_id) -> str:
+def _site_allowed(user, site_id) -> bool:
+    """依工地隔離：只能讀寫自己綁的工地的清單（管理員不限；site_scope）。"""
+    return site_scope.allowed(user, js_parse_int(_s(site_id) or "0"))
+
+
+def _code_or_404(db: Session, site_id, user) -> str:
     code = site_code_of(db, site_id)
-    if not code:
+    if not code or not _site_allowed(user, site_id):
         raise HTTPException(404, "查無此工地")
     return code
 
@@ -50,16 +56,16 @@ def _retry(db: Session, work):
 def get_form_options(request: Request, site_id: str = "", db: Session = Depends(get_db)):
     """填報預設清單：協議巡視表、自主檢查表的可搜尋下拉。各工地各自一份，
     內容來自歷史出工回報（重算）與現場新增、表單送出累積。"""
-    need_login(request)
-    return option_lists(db, _code_or_404(db, site_id))
+    user = need_login(request)
+    return option_lists(db, _code_or_404(db, site_id, user))
 
 
 # 下列三支都回完整清單，前端直接覆蓋本地，不自己推算。
 @router.post("/api/form-options", dependencies=[Depends(need_forms_onprem)])
 def add_form_option(request: Request, b: dict = Body(...), db: Session = Depends(get_db)):
     """「＋ 新增」：逐筆合併，兩人同時新增不會互蓋；曾被刪除的由這裡恢復。"""
-    need_login(request)
-    code = _code_or_404(db, b.get("site_id"))
+    user = need_login(request)
+    code = _code_or_404(db, b.get("site_id"), user)
     value = js_trim(_s(b.get("value")))
     bad = option_value_error(b.get("field"), value)
     if bad:
@@ -97,8 +103,8 @@ def add_form_option(request: Request, b: dict = Body(...), db: Session = Depends
 def rename_form_option(request: Request, b: dict = Body(...), db: Session = Depends(get_db)):
     """改正錯字：舊值停用並記下新值、先前改到舊值的跟著指向新值、次數併到新值
     （新值已存在就是合併）。已送出的單據不動：送出即已簽核存查。"""
-    need_login(request)
-    code = _code_or_404(db, b.get("site_id"))
+    user = need_login(request)
+    code = _code_or_404(db, b.get("site_id"), user)
     frm = _s(b.get("from"))
     to = js_trim(_s(b.get("to")))
     bad = option_value_error(b.get("field"), to)
@@ -156,8 +162,8 @@ def rename_form_option(request: Request, b: dict = Body(...), db: Session = Depe
 @router.post("/api/form-options/hide", dependencies=[Depends(need_forms_onprem)])
 def hide_form_option(request: Request, b: dict = Body(...), db: Session = Depends(get_db)):
     """刪除：只標記不真的刪，重算時才不會長回來；不動任何單據。冪等：已經不在清單裡也算成功。"""
-    need_login(request)
-    code = _code_or_404(db, b.get("site_id"))
+    user = need_login(request)
+    code = _code_or_404(db, b.get("site_id"), user)
     field, value = _jstr(b.get("field")), _jstr(b.get("value"))
     now = _now()
     for o in _site_rows(db, code, field):
@@ -176,10 +182,10 @@ def _latest_first(r):
 def vendor_hints(request: Request, site_id: str = "", db: Session = Depends(get_db)):
     """填報預帶：這個工地近 30 天出工回報裡各廠商最近一次的工種與作業主管。
     選了廠商就帶出工種／責任人，現場不必再打一次（仍可修改）。"""
-    need_login(request)
+    user = need_login(request)
     n = js_parse_int(site_id or "0")
     site = db.get(Site, n) if n else None
-    if not site:
+    if not site or not site_scope.allowed(user, site.id):
         return []
     since = date.today() - timedelta(days=30)
     rows = [r for r in db.query(WorklogReport)
@@ -237,9 +243,9 @@ def worklog_day(request: Request, site_id: str = "", db: Session = Depends(get_d
 
     雲端的「今天」讀看板快取；地端沒有快取，一律讀 worklog_reports（今天的資料多新，
     取決於出工資料寫進地端資料庫的頻率）。未來日期不帶。"""
-    need_login(request)
+    user = need_login(request)
     raw = request.query_params.get("date") or ""
-    code = site_code_of(db, site_id)
+    code = site_code_of(db, site_id) if _site_allowed(user, site_id) else None
     today = date.today().isoformat()
     day = raw if raw and _is_iso_date(raw) else today
     if not code or day > today:

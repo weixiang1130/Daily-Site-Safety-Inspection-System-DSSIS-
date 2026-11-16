@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from .db import (SessionLocal, Site, WorklogReject, WorklogReport, WorklogTrade,
                  WorklogTradeAlias)
+from . import site_scope
 from .deps import get_db, need_forms_onprem, need_login
 from .trade_class import BY_LABEL
 
@@ -376,11 +377,30 @@ async def ingest_worklog(request: Request):
 # ---------------------------------------------------------------------------
 # 出工資料庫頁
 # ---------------------------------------------------------------------------
-def _site_param(request: Request) -> str:
+NO_SITE = "__none__"          # 對不到任何列的工地代碼（沒綁工地的非管理員）
+
+
+def _site_param(request: Request, db=None, user=None) -> str:
+    """要看哪個工地（工地代碼；空白＝全部看得到的）。依工地隔離（site_scope）：
+    非管理員選了看不到的工地，當作選了一個沒有資料的工地。"""
     site = request.query_params.get("site") or ""
     if site and not SITE_CODE_RE.match(site):
         raise HTTPException(status_code=400, detail="工地代碼格式錯誤")
+    if site and user is not None:
+        codes = site_scope.site_codes(db, user)
+        if codes is not None and site not in codes:
+            return NO_SITE
     return site
+
+
+def _code_cond(column, site: str, db, user) -> tuple:
+    """出工資料的工地條件：選了工地就是那一個；沒選＝管理員全部、其他人看得到的工地。"""
+    if site:
+        return (column == site,)
+    codes = site_scope.site_codes(db, user)
+    if codes is None:
+        return ()
+    return (column.in_(sorted(codes)),) if codes else (column == NO_SITE,)
 
 
 def _d(v):
@@ -389,15 +409,14 @@ def _d(v):
 
 @router.get("/api/worklog/summary")
 def worklog_summary(request: Request, db: Session = Depends(get_db)):
-    _need(request, _VIEW_ROLES, "無權檢視出工資料")
-    site = _site_param(request)
+    user = _need(request, _VIEW_ROLES, "無權檢視出工資料")
+    site = _site_param(request, db, user)
     q = db.query(func.count(WorklogReport.id), func.sum(WorklogReport.headcount),
                  func.min(WorklogReport.report_date), func.max(WorklogReport.report_date),
                  func.max(WorklogReport.updated_at))
     rq = db.query(func.count()).select_from(WorklogReject)
-    if site:
-        q = q.filter(WorklogReport.site_code == site)
-        rq = rq.filter(WorklogReject.site_code == site)
+    q = q.filter(*_code_cond(WorklogReport.site_code, site, db, user))
+    rq = rq.filter(*_code_cond(WorklogReject.site_code, site, db, user))
     n, mandays, first, last, upd = q.one()
     # updated_at 存 UTC（同步的列是雲端時間），顯示轉台北
     upd_s = (upd + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M") if upd else None
@@ -410,6 +429,7 @@ def worklog_summary(request: Request, db: Session = Depends(get_db)):
                      func.sum(WorklogReport.headcount), func.min(WorklogReport.report_date),
                      func.max(WorklogReport.report_date))
             .outerjoin(Site, Site.code == WorklogReport.site_code)
+            .filter(*_code_cond(WorklogReport.site_code, "", db, user))
             .group_by(WorklogReport.site_code, Site.name)
             .order_by(WorklogReport.site_code).all())
     ]
@@ -427,15 +447,14 @@ def _json(obj) -> bytes:
 
 @router.get("/api/worklog/trades")
 def worklog_trades(request: Request, db: Session = Depends(get_db)):
-    _need(request, _VIEW_ROLES, "無權檢視出工資料")
-    site = _site_param(request)
+    user = _need(request, _VIEW_ROLES, "無權檢視出工資料")
+    site = _site_param(request, db, user)
     mandays = func.sum(WorklogTrade.headcount)
     q = (db.query(WorklogTrade.trade, WorklogTradeAlias.trade_group, func.count(),
                   mandays, func.min(WorklogReport.report_date), func.max(WorklogReport.report_date))
          .join(WorklogReport, WorklogReport.id == WorklogTrade.report_id)
          .outerjoin(WorklogTradeAlias, WorklogTradeAlias.trade == WorklogTrade.trade))
-    if site:
-        q = q.filter(WorklogReport.site_code == site)
+    q = q.filter(*_code_cond(WorklogReport.site_code, site, db, user))
     rows = q.group_by(WorklogTrade.trade, WorklogTradeAlias.trade_group) \
         .order_by(mandays.desc()).all()
     return Response(
@@ -497,11 +516,12 @@ def _save_aliases(clean: dict) -> dict:
 # CSV 匯出
 # ---------------------------------------------------------------------------
 def _csv_cell(v) -> str:
-    """含逗號／引號／換行時加引號；開頭是 = + - @ 時前綴單引號（CSV injection）。"""
+    """含逗號／引號／換行時加引號；開頭是 = + - @、Tab、CR 時前綴單引號（CSV injection：
+    Excel 會把這些開頭當公式，Tab／CR 開頭的也會被部分版本當成公式再解析）。"""
     if v is None:
         return ""
     t = str(v)
-    if t[:1] in ("=", "+", "-", "@"):
+    if t[:1] in ("=", "+", "-", "@", "\t", "\r"):
         t = "'" + t
     return '"' + t.replace('"', '""') + '"' if re.search(r'[",\r\n]', t) else t
 
@@ -555,14 +575,14 @@ def _fmt_min(dt):
 @router.get("/api/worklog/export")
 def worklog_export(request: Request, db: Session = Depends(get_db)):
     """資料含廠商、作業主管與回報人姓名，限管理員、主管、職安人員。"""
-    _need(request, _VIEW_ROLES, "無權匯出出工資料")
+    user = _need(request, _VIEW_ROLES, "無權匯出出工資料")
     qp = request.query_params
     kind = qp.get("kind") or "reports"
     frm = qp.get("from") or "2000-01-01"
     to = qp.get("to") or "2999-12-31"
     if not _is_iso_date(frm) or not _is_iso_date(to):
         raise HTTPException(status_code=400, detail="日期格式應為 YYYY-MM-DD")
-    site = _site_param(request)        # 空白＝全部工地
+    site = _site_param(request, db, user)        # 空白＝全部工地（只有管理員）
     tag = (f"{site + '_' if site else ''}{'all' if frm == '2000-01-01' else frm}_"
            f"{'now' if to == '2999-12-31' else to}")
     d_from, d_to = date.fromisoformat(frm), date.fromisoformat(to)
@@ -573,8 +593,7 @@ def worklog_export(request: Request, db: Session = Depends(get_db)):
         q = (db.query(WorklogReport, Site.name)
              .outerjoin(Site, Site.code == WorklogReport.site_code)
              .filter(WorklogReport.report_date.between(d_from, d_to)))
-        if site:
-            q = q.filter(WorklogReport.site_code == site)
+        q = q.filter(*_code_cond(WorklogReport.site_code, site, db, user))
         q = q.order_by(WorklogReport.site_code, WorklogReport.report_date,
                        WorklogReport.building, WorklogReport.vendor)
         # 「工種」是寫入時依 app/trade_class.py 判斷存下的（看板同一套規則）；「工種摘要」是回報原寫法
@@ -603,8 +622,7 @@ def worklog_export(request: Request, db: Session = Depends(get_db)):
              .outerjoin(Site, Site.code == WorklogReport.site_code)
              .outerjoin(WorklogTradeAlias, WorklogTradeAlias.trade == WorklogTrade.trade)
              .filter(WorklogReport.report_date.between(d_from, d_to)))
-        if site:
-            q = q.filter(WorklogReport.site_code == site)
+        q = q.filter(*_code_cond(WorklogReport.site_code, site, db, user))
         q = q.order_by(WorklogReport.site_code, WorklogReport.report_date, WorklogReport.building,
                        WorklogReport.vendor, WorklogTrade.trade)
         out = []
@@ -620,8 +638,7 @@ def worklog_export(request: Request, db: Session = Depends(get_db)):
     if kind == "rejects":
         q = (db.query(WorklogReject, Site.name)
              .outerjoin(Site, Site.code == WorklogReject.site_code))
-        if site:
-            q = q.filter(WorklogReject.site_code == site)
+        q = q.filter(*_code_cond(WorklogReject.site_code, site, db, user))
         q = q.order_by(WorklogReject.site_code, WorklogReject.reported_at)
         out = [[x.site_code, name or x.site_code, x.message_id, _fmt_min(x.reported_at),
                 x.reporter, x.raw] for x, name in q.all()]

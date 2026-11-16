@@ -40,9 +40,11 @@ def cmd_list(db, _args):
     print(f"{'帳號':<20}{'姓名':<10}{'角色':<11}{'工地':<10}{'登入方式':<8}狀態")
     for u in rows:
         kind = {AD_PASSWORD_MARK: "AD手動", AD_AUTO_MARK: "AD自動"}.get(u.password_hash, "本機密碼")
-        site = u.site.code if u.site else "-"
+        site = u.site.code if u.site else ("-" if u.role in ("admin", "system") else "未綁！")
         print(f"{u.username:<20}{u.display_name:<10}{u.role:<11}{site:<10}{kind:<8}"
               f"{'啟用' if u.active else '停用'}")
+    if any(u.active and not u.site_id and u.role not in ("admin", "system") for u in rows):
+        print("\n「未綁！」的帳號登得進來但什麼都看不到（依工地隔離）：用 add 指定工地代碼重新開通")
 
 
 def cmd_add(db, a):
@@ -51,6 +53,10 @@ def cmd_add(db, a):
         sys.exit("AD 帳號不可為空")
     if a.role not in ROLES:
         sys.exit(f"角色只能是：{'、'.join(ROLES)}")
+    # 依工地隔離（app/site_scope.py）：非管理員只看得到自己綁的工地，沒綁工地＝登得進來但什麼都看不到
+    if a.role != "admin" and not a.site:
+        sys.exit("非管理員一定要指定工地代碼（依工地隔離：沒綁工地會什麼都看不到）。"
+                 "例：add <帳號> <姓名> safety <工地代碼>")
     site_id = None
     if a.site:
         site = db.query(Site).filter(Site.code == a.site).first()

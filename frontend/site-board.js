@@ -400,6 +400,12 @@ async function initSites(brand) {
     .find(v => sites.some(s => s.id === v)) || null;
   if (SITE_ID) sel.value = SITE_ID;
   sel.onchange = () => { SITE_ID = parseInt(sel.value, 10); rememberPref('boardSite', sel.value); load(); };
+  if (SITE_ID == null) {
+    // 依工地隔離：這個帳號沒有綁工地（或綁的工地已停用），一個工地都看不到。不能讓牆上永遠空白沒有說明
+    setStatus('這個帳號沒有可看的工地，請洽管理員開通（綁定工地）', true);
+    setTimeout(() => initSites(brand), RETRY_MS * 10);
+    return;
+  }
 
   load();
   pollTimer = setInterval(load, POLL_MS);

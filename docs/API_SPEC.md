@@ -132,6 +132,8 @@ X-Vendor-Token: <本公司核發給貴司的權杖>
 GET /api/v1/device/latest?site_code=SITE-A&device_type=access&limit=50
 ```
 
+需登入（內網：2026-11-13 起，原本不用登入）；非管理員只回自己工地的讀數。`limit` 上限 500。
+
 ```
 GET /api/findings/summary             今日新增／未結案／逾期
 GET /api/findings/analytics?days=30   災害類別分布、廠商缺失排行、近 14 日趨勢（地端）
