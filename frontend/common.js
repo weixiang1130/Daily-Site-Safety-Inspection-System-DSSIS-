@@ -829,7 +829,7 @@ function optionCanon(field, value) {
 /* 以下規則與後端 form-options.ts 相同（cleanVendor、reportVendor），改一邊要同步改另一邊。 */
 const WORK_SUFFIX = /鋼承板|續接器|輕隔間|連續壁|電梯井|綁紮|模板|模扳|鷹架|放樣|粉光|防火|壓送|植釘|地改|水電|帷幕|配管|吊裝|泥作|油漆|防水|機電|鋼筋|鋼構|監控|移工|點工|泰工/;
 const WORK_TERM = /^(鋼承板|續接器鎖接|續接器|輕隔間|連續壁|鋼筋綁紮|模板|鷹架|放樣|粉光|防火批覆|壓送|植釘|地改|未標示廠商)$/;
-const WORK_PREFIX = /^(放樣|測量|泥作|油漆)(?=\S{2})/;
+const WORK_PREFIX = /^(放樣|測量|泥作|油漆|防水)(?=\S{2})/;
 const COMPANY_TAIL = /(公司|工程行|企業社?|實業|工業)$/;
 const AREA_PREFIX = /^(住宅|商辦|辦公|[A-Za-z][棟動])(區|棟)?/;
 
