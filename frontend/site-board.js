@@ -1168,7 +1168,13 @@ function renderWorkforce() {
     const k = r.trade_class !== undefined
       ? { cats: r.trade_class ? String(r.trade_class).split('・') : [], by: r.trade_class_by }
       : tradeClass(r.vendor, r.trade, r.tasks);
-    const shown = k.cats.join('・') || raw;
+    // 判斷不出工種時的退路：只留回報寫的工項與不是通用人力的職稱，不帶人數（人數在下一欄）；
+    // 只寫本籍工、移工、監火員這類職稱時顯示「—」，原寫法仍在滑鼠提示
+    const names = String(c.trade || '').split(/[、，,；;+＋\n]/)
+      .map(p => p.trim().replace(/[\s*＊xX×]*\d+\s*[人名工]?$/, '').trim())
+      .filter(n => n && !TRADE_GENERIC.test(n));
+    const fallback = [work, ...names.filter(n => n !== work)].filter(Boolean).join('・');
+    const shown = k.cats.join('・') || fallback;
     const tip = k.cats.length ? `${shown}（${k.by === 'manual' ? '人工校正' : '依' + (TRADE_BY[k.by] || '規則') + '判斷'}）${raw ? '\n回報寫法：' + raw : ''}` : raw;
     return `<tr>
     <td title="${esc(r.vendor)}">${esc(c.vendor || (c.work ? '未標示廠商' : r.vendor))}</td>
