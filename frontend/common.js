@@ -1261,8 +1261,10 @@ async function signOut() {
    - 時間到不自己呼叫登出，而是問伺服器：伺服器也判定閒置才回登入頁。登入狀態是整個瀏覽器
      共用的，一個分頁擅自登出會把正在別的分頁填表的人一起登出。
    - 不收 scroll 事件：看板自動捲動也會觸發；人的捲動已由滾輪、觸控、鍵盤涵蓋。
-   看板、即時六格的定時輪詢不算活動，開著不動照樣會登出；戰情室大螢幕請用設定檔 BOARD_ACCOUNTS
-   列出的看板專用帳號登入（不閒置登出）。 */
+   看板、即時六格的定時輪詢本身不算活動；但這兩頁是掛在牆上看的，分頁在前景開著時每 2 分鐘回報一次
+   活動，所以任何帳號開著都不會閒置登出（使用者 2026-11-19 定）。代價：開著這兩頁時，同一個瀏覽器的
+   其他分頁也不會閒置登出。分頁縮到背景就不回報。登入 12 小時上限照舊：看板專用帳號（設定檔
+   BOARD_ACCOUNTS）到時會自動重新登入，一般帳號要重新登入（管理員要打密碼）。 */
 (async function idleWatch() {
   if (/\/index\.html$/.test(location.pathname)) return;
   const b = await loadBranding();
@@ -1273,6 +1275,16 @@ async function signOut() {
     const me = await fetch('/api/me', { credentials: 'same-origin' }).then(r => r.json());
     if (!me.user || me.board) return;                   // 看板專用帳號（BOARD_ACCOUNTS）不閒置登出
   } catch (e) { return; }
+  if (/\/(dashboard|cctv-grid)\.html$/.test(location.pathname)) {   // 看板、即時六格：開著就算在用
+    const beat = () => {
+      if (document.visibilityState !== 'visible') return;
+      fetch('/api/activity', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    };
+    beat();
+    setInterval(beat, Math.min(2 * 60, mins * 30) * 1000);  // 間隔不超過閒置時間的一半
+    document.addEventListener('visibilitychange', beat);
+    return;
+  }
   const LIMIT = mins * 60 * 1000, KEY = 'idleLast';
   const shared = () => { try { return Number(localStorage.getItem(KEY)) || 0; } catch (e) { return 0; } };
   let last = Date.now(), wrote = 0, pinged = Date.now();
