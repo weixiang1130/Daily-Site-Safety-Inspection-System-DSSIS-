@@ -402,17 +402,24 @@ async function faceHeadcount(): Promise<any> {
   }
 }
 
-/** 合併外部 Blob 與 DB 快取成看板整頁。 */
-async function buildBoardData() {
-  const headcountP = faceHeadcount();      // 與其他讀取同時進行
-  const ext = (await readJsonBlob(EXTERNAL_KEY)) || {};
+/** 缺失三數＋主場站看板設定（DB 快取 Blob）。看板與首頁概況共用：寫入時由
+ *  refreshBoardCache 事件驅動重算，平常只讀 Blob、不叫醒資料庫。
+ *  快取失效：不存在、換日（今日缺失／逾期數依日期而變，不能沿用昨天
+ *  算的）、主場站代碼變了（Blob 不隨部署清除）。一天最多喚醒一次。 */
+async function dbSections() {
   let sec = await readJsonBlob(DBSECTIONS_KEY);
-  // 快取失效：不存在、換日（今日缺失／逾期數依日期而變，不能沿用昨天
-  // 算的）、主場站代碼變了（Blob 不隨部署清除）。一天最多喚醒一次。
   if (!sec || sec.stats_date !== todayISO() || sec.primary_code !== primaryCode()) {
     sec = await computeDbSections();
     try { await writeDbSections(sec); } catch { /* 盡力 */ }
   }
+  return sec;
+}
+
+/** 合併外部 Blob 與 DB 快取成看板整頁。 */
+async function buildBoardData() {
+  const headcountP = faceHeadcount();      // 與其他讀取同時進行
+  const ext = (await readJsonBlob(EXTERNAL_KEY)) || {};
+  const sec = await dbSections();
 
   // 資料新舊只看「會變的外部區塊」：氣象與出工各自最後成功送達的時間取
   // 較舊者。任一塊從未送達就回 null，前端顯示「尚未收到」，不拿別的時間遮過去。
@@ -505,14 +512,106 @@ function csvResponse(filename: string, asciiName: string, header: string[], rows
 // 會／檢查、改工地名稱等路徑。刷新只在寫入成功後做，資料庫此時本來就醒著。
 const BOARD_WRITE = /^\/api\/(inspections|coordinations|findings|sign\/\w+\/\d+\/(finish|void)|edit|site-board|admin\/(sites|findings|coordinations|inspections))(\/|$)/;
 
-export default async (req: Request, ctx: Context): Promise<Response> => {
+// ---------------------------------------------------------------------------
+// 讀取快取：只是查看的請求不叫醒資料庫
+//
+// 資料庫是依「醒著的時間」計費，閒置約 5 分鐘才休眠，只要有一個請求就會被叫醒。
+// 現場開首頁、開表單、切回簽核頁都會讀一樣的東西，所以把這些 GET 的結果存一份，
+// 沒有任何寫入就直接回存檔。任何寫入都會換一個新的世代號，舊的存檔全部失效：
+// 寧可多查一次，也不能讓剛簽完名的人看到還沒簽。世代號用亂數而不是加一，兩個寫入
+// 同時發生時才不會互相蓋掉。換日（逾期與今日數字會變）、重新部署也會讓存檔失效。
+// 讀取要用強一致：一般模式下剛寫入的世代號可能幾十秒後才讀得到。
+// ---------------------------------------------------------------------------
+// 存檔不分帳號：這份名單只能放「已登入就能看、內容與權限都和帳號無關」的路由。
+// 回應或權限檢查會依帳號而變的（例如已填單據帶 can_alter）不能加進來。
+// （首頁概況 /api/findings/summary 不在這裡：它讀看板的 DB 快取 Blob，本來就不碰資料庫。）
+const READ_CACHE = /^\/api\/(sites|vendors|vendors\/hints|forms|forms\/[A-Za-z0-9]+|form-options|findings|inspections|coordinations|sign\/pending|sign\/(inspection|coordination)\/\d+|edit\/(inspection|coordination)\/\d+|worklog\/day)$/;
+/** 不改資料庫內容的寫入：登入、看板推送與照片、標誌上傳（只寫 Blob）。其餘寫入一律讓存檔失效。
+ *  照片要排除：現場填表時先逐張上傳照片才送出，每張都讓存檔失效的話，送出前的讀取都會叫醒資料庫。 */
+const NO_INVALIDATE = /^\/api\/(login|logout|upload\/photo|v1\/ingest\/(external|wallboard|brand\/(mark|wordmark)))$/;
+const READ_GEN_KEY = "gen.json";
+// 表單範本只有 migration 會改（API 沒有寫入路徑），只隨部署失效、不跟著填報失效：
+// 現場選表單類別時抓的 /api/forms/<代碼> 有 28 種，沒辦法逐一預存
+const DEPLOY_ONLY = /^\/api\/forms(\/[A-Za-z0-9]+)?$/;
+// 寫入成功後預先存好首頁與填報頁一進來就要讀的清單（網址要和前端送的一字不差，
+// 快取鍵含查詢字串；{site} 換成主場站 id）。資料庫此時本來就醒著；不預存的話，
+// 下一個開首頁或開表單的人若在資料庫休眠之後才來，就會為了這幾支清單再叫醒它一次。
+const PREWARM = ["/api/inspections?days=14", "/api/coordinations?days=14", "/api/sign/pending",
+  "/api/sites", "/api/vendors", "/api/vendors/hints?site_id={site}", "/api/form-options?site_id={site}"];
+
+function readCache() {
+  const ctx = (globalThis as any).Netlify?.context?.deploy?.context;
+  const opts = { name: "read-cache", consistency: "strong" as const };
+  return ctx === "production" ? getStore(opts) : getDeployStore(opts);
+}
+
+async function cachedRead(req: Request, ctx: Context, url: URL, p: string): Promise<Response> {
+  const store = readCache();
+  let gen = "";
+  try { gen = ((await store.get(READ_GEN_KEY, { type: "json" })) as any)?.gen || ""; } catch { /* 沒有就當第一次 */ }
+  // 世代號在查詢「之前」讀：查詢期間有人寫入，這份存檔帶的是舊世代號，下次就不會被用到
+  const deployId = (ctx as any)?.deploy?.id || "";
+  const tag = deployId && DEPLOY_ONLY.test(p) ? `${deployId}|deploy-only`
+    : `${deployId}|${gen}|${todayISO()}`;
+  const key = "read/" + createHash("sha256").update(p + url.search).digest("hex").slice(0, 32);
+  try {
+    const hit: any = await store.get(key, { type: "json" });
+    if (hit && hit.tag === tag) return json(hit.data, { headers: { "x-read-cache": "hit" } });
+  } catch { /* 讀不到存檔就照常查 */ }
   const resp = await handle(req, ctx);
-  if (req.method.toUpperCase() !== "GET" && resp.ok
-      && BOARD_WRITE.test(new URL(req.url).pathname.replace(/\/+$/, ""))) {
-    await refreshBoardCache();
+  if (resp.ok && (resp.headers.get("content-type") || "").includes("application/json")) {
+    try { await store.setJSON(key, { tag, data: await resp.clone().json() }); } catch { /* 存不了下次再查 */ }
+  }
+  return resp;
+}
+
+export default async (req: Request, ctx: Context): Promise<Response> => {
+  const url = new URL(req.url);
+  const p = url.pathname.replace(/\/+$/, "") || "/api";
+  const method = req.method.toUpperCase();
+  // 這些查詢的結果不分帳號；沒登入照常走原路回 401
+  // 當天的出工來自看板推送（不經資料庫寫入，不會讓存檔失效），只存過去日期
+  const day = url.searchParams.get("date");
+  const pastDay = p !== "/api/worklog/day" || (isIsoDate(day) && day! < todayISO());
+  if (method === "GET" && READ_CACHE.test(p) && pastDay && await readSession(req)) {
+    return await cachedRead(req, ctx, url, p);
+  }
+  const resp = await handle(req, ctx);
+  if (method !== "GET") {
+    // 失敗的寫入也可能已經改了一部分（多步寫入沒有交易），一律失效。
+    // 要先換世代號再預存：預存讀到的是新世代號，存檔才用得到
+    const invalidate = !NO_INVALIDATE.test(p);
+    if (invalidate) {
+      try { await readCache().setJSON(READ_GEN_KEY, { gen: crypto.randomUUID() }); } catch { /* 盡力 */ }
+    }
+    // 預存跟著「讓存檔失效的寫入」走，不只看板那幾條：分次簽核每簽一格、新增廠商、
+    // 預設清單都會換世代號，不預存的話下一個開首頁或表單的人就會再叫醒資料庫
+    await Promise.all([
+      resp.ok && BOARD_WRITE.test(p) ? refreshBoardCache() : null,
+      resp.ok && invalidate ? prewarmReads(req, ctx) : null,
+    ]);
   }
   return resp;
 };
+
+/** 以寫入者的登入預存 PREWARM 清單（這些回應不分帳號）。盡力而為，失敗不影響寫入。 */
+async function prewarmReads(req: Request, ctx: Context) {
+  const cookie = req.headers.get("cookie");
+  if (!cookie || !(await readSession(req))) return;
+  // 主場站 id 取自看板快取（refreshBoardCache 同時在跑，讀到舊的也是同一個工地）；
+  // 還沒有快取（新站台第一次寫入）才現算
+  const site = (await readJsonBlob(DBSECTIONS_KEY))?.board?.site_id ?? (await dbSections()).board?.site_id;
+  const paths = PREWARM.filter((x) => site || !x.includes("{site}"))
+    .map((x) => x.replace("{site}", String(site)));
+  await Promise.all(paths.map(async (path) => {
+    try {
+      const url = new URL(path, req.url);
+      await cachedRead(new Request(url, { headers: { cookie } }), ctx, url, url.pathname);
+    } catch (e) {
+      console.warn("[read-cache] 預存失敗", path, (e as any)?.message || e);
+    }
+  }));
+}
 
 async function handle(req: Request, _ctx: Context): Promise<Response> {
   const url = new URL(req.url);
@@ -1657,8 +1756,10 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
     // 原本是叫 /api/dashboard，但戰情室搬到地端後那個端點已移除。改成三個
     // COUNT 而不是把整份缺失撈回前端自己算——首頁每次載入都會呼叫，
     // 資料量會隨案件累積無止境成長。
+    // 數字與工地看板同一份（DB 快取 Blob，寫入時重算）：首頁開著會定時刷新，
+    // 直接查資料庫的話只要有人把首頁開在前景，資料庫就整天不休眠。
     if (p === "/api/findings/summary" && method === "GET") {
-      const { findings_today, open, overdue } = await findingStats();
+      const { findings_today, open, overdue } = (await dbSections()).stats;
       return json({ findings_today, open, overdue });
     }
 
@@ -1667,6 +1768,11 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
       const siteId = url.searchParams.get("site_id");
       const status = url.searchParams.get("status");
       const overdueOnly = url.searchParams.get("overdue") === "true";
+      // 未結案（改善中＋待複驗）與逾期都在 LIMIT 之前篩：先取 500 筆再篩，
+      // 舊的未結案會被截掉；匯出也走同一段，清單與 PDF 才是同一批。
+      // 逾期條件與 shapeFinding／findingStats 一致——改一邊要一起改
+      const unclosed = status === "unclosed";
+      const exact = unclosed ? null : status;
       const rows = await db.sql`
         SELECT f.*, s.name AS site, v.name AS vendor
         FROM findings f
@@ -1674,13 +1780,21 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
         LEFT JOIN vendors v ON v.id = f.vendor_id
         WHERE f.found_at >= NOW() - (${days}::int * INTERVAL '1 day')
           AND (${siteId}::int IS NULL OR f.site_id = ${siteId}::int)
-          AND (${status}::text IS NULL OR f.status = ${status})
+          AND (${exact}::text IS NULL OR f.status = ${exact})
+          AND (NOT ${unclosed}::boolean OR f.status IN ('open', 'fixed'))
+          AND (NOT ${overdueOnly}::boolean OR (
+                f.action_type = 'scheduled' AND f.due_date IS NOT NULL
+                AND f.status NOT IN ('verified', 'closed')
+                AND f.due_date < ${todayISO()}::date))
         ORDER BY f.found_at DESC LIMIT 500`;
-      const out = rows.map(shapeFinding).filter((f) => !overdueOnly || f.overdue);
+      const out = rows.map(shapeFinding);
       if (p === "/api/findings") return json(out);
       // 條件和畫面上的清單相同：看到什麼就匯出什麼
       const site = siteId ? rows.find((r: any) => String(r.site_id) === siteId)?.site : "";
-      const filter = [site || "全部工地", `近 ${days} 日`, overdueOnly ? "只看逾期" : ""].filter(Boolean).join("　");
+      const statusLabel: Record<string, string> = {
+        unclosed: "未結案", open: "改善中", fixed: "待複驗", closed: "已結案" };
+      const filter = [site || "全部工地", days >= 3650 ? "全部期間" : `近 ${days} 日`,
+        status ? statusLabel[status] || "" : "", overdueOnly ? "只看逾期" : ""].filter(Boolean).join("　");
       const bytes = await buildFindingReportPdf(filter, out, await findingPhotos(out));
       return pdfResponse(bytes, "findings-report.pdf");
     }
@@ -1883,6 +1997,10 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
 async function siteCodeOf(id: unknown): Promise<string | null> {
   const n = parseInt(String(id ?? ""), 10);
   if (!n) return null;
+  // 主場站直接用看板 DB 快取裡的代碼：填報頁抓今日出工（資料在 Blob）時，
+  // 不為了換一個代碼叫醒資料庫。只讀不重算，快取沒有或對不上才查
+  const board = (await readJsonBlob(DBSECTIONS_KEY))?.board;
+  if (board && Number(board.site_id) === n && board.site_code) return String(board.site_code);
   return (await db.sql`SELECT code FROM sites WHERE id = ${n}`)[0]?.code ?? null;
 }
 

@@ -294,12 +294,20 @@ async function loadFeed(brand) {
   if (brand.analytics) loadFeed(brand);           // 今日動態只有地端有
 
   await refreshOverview(brand);
-  // 首頁常開著當工作台：每分鐘更新一次數字與今日動態，數字變了會滾動、動態新的一列淡入
-  setInterval(() => {
+  // 首頁常開著當工作台：地端每分鐘更新一次數字與今日動態，數字變了會滾動、動態新的一列淡入。
+  // 雲端（brand.wallboard）每 15 分鐘、切回分頁時補一次：雲端按次數與資料庫醒著的時數計費，
+  // 缺失數字只在有人填報時才會變（伺服器讀看板快取，不碰資料庫），每分鐘問只是重複付費
+  let lastRefresh = Date.now();
+  const refresh = () => {
     if (document.hidden) return;
+    lastRefresh = Date.now();
     refreshOverview(brand).catch(() => {});
     if (brand.analytics) loadFeed(brand);
-  }, 60000);
+  };
+  setInterval(refresh, brand.wallboard ? 15 * 60000 : 60000);
+  document.addEventListener('visibilitychange', () => {
+    if (Date.now() - lastRefresh > 60000) refresh();
+  });
 
   const [insp, coord] = await recent;
   renderRecent(insp, coord, brand);
