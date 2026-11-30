@@ -268,11 +268,13 @@ if ($CheckOnly) {
     Register-SafetyOpsTask 'SafetyOps-OshaNews'  'run_osha_news.cmd'      (& $every 360)
     # 已切換到內網填報：內網是正本，不再從雲端同步；出工改由內網自己推送（不重複）
     $isCutover = $Cutover -or ($envText2 -match '(?m)^[ \t]*FORMS_ONPREM[ \t]*=[ \t]*true[ \t]*\r?$')
-    # 表單與出工資料庫一天同步兩次。10:00 而非 07:00：工地早上 7 點多半還沒填表；
-    # 18:00 接住下午填的（缺失填寫集中在 16～17 點，只有 10:00 的話內網隔天才看得到）。
+    # 表單與出工資料庫一天同步一次（2026-11-30 起，原本 10:00、18:00 兩次）：每次同步都會叫醒
+    # 雲端資料庫（按醒著的時數計費），為了把 Netlify 額度壓進免費方案只留一次。選 18:00：
+    # 缺失填寫集中在 16～17 點，18:00 當天填的都接得到；那時已關機的話開機後補跑。
+    # 現場填表從 LINE 出工回報帶入、簽名都在雲端即時進行，不經過這支同步，不受影響。
     # 出工資料庫雲端每晚 00:07 已寫好，任何時間抓內容都一樣，跟表單同一輪免多喚醒雲端資料庫
     Register-SafetyOpsTask 'SafetyOps-Sync'      'run_sync_forms.cmd' `
-        @((New-ScheduledTaskTrigger -Daily -At '10:00'), (New-ScheduledTaskTrigger -Daily -At '18:00'))
+        (New-ScheduledTaskTrigger -Daily -At '18:00')
     # 切換後的出工推送改指內網。兩個排程都先以同一個身分註冊好，切換日只改啟用狀態：
     # cutover.ps1 若自己註冊，會變成「目前登入的管理員、只在登入時執行」，正式主機半夜不會跑
     Register-SafetyOpsTask 'SafetyOps-PushWorklog' 'run_push_worklog.cmd' `
