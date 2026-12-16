@@ -1642,12 +1642,67 @@ def s20_projects():
     S = ADMIN
 
 
+def s21_site_integrations():
+    """工地串接狀態頁（2026-12-16）：只有管理員看得到、不帶網址帳密、跟著首頁選的工務所、複製看板寫地端覆寫。"""
+    global S
+    p2 = os.environ.get("E2E_PROJECT2", "").strip()
+    if not p2:
+        skip("工地串接狀態", "沒設 E2E_PROJECT2（同 s20）")
+        return
+    S = ADMIN
+    site = CTX["site"]
+    nobody = test_user("integ1", "一般職安", "safety", site)
+    boss = test_user("integboss", "管理員", "admin", None)
+
+    def view(code):
+        boss.cookies.set("sops_project", code, path="/")
+        return boss
+    get = lambda sess: raw_call("GET", "/api/site-integrations", sess=sess)  # noqa: E731
+    ok("串接狀態：非管理員 403", lambda: get(nobody).status == 403, lambda: get(nobody).status)
+    allp = lambda: [p["primary"] for p in get(view("ALL")).data["projects"]]  # noqa: E731
+    ok("串接狀態：管理員選「全部」看得到每個工務所、每個七項",
+       lambda: {"BD04", p2} <= set(allp())
+       and all(len(p["items"]) == 7 for p in get(view("ALL")).data["projects"]), allp)
+    ok("串接狀態：選了工務所就只列那一個",
+       lambda: [p["primary"] for p in get(view(p2)).data["projects"]] == [p2],
+       lambda: [p["primary"] for p in get(view(p2)).data["projects"]])
+    blob = lambda: json.dumps(get(view("ALL")).data, ensure_ascii=False)  # noqa: E731
+    ok("串接狀態：不帶網址與密碼", lambda: "http://" not in blob() and "password" not in blob().lower(),
+       lambda: blob()[:300])
+    cam = lambda: next(it for p in get(view(p2)).data["projects"] for it in p["items"] if it["key"] == "cctv")  # noqa: E731
+    ok("串接狀態：監視器列出第二個工務所的畫面代號",
+       lambda: any(c.startswith("U-1") for c in cam()["configured"]), cam)
+    post = lambda sess, body: raw_call("POST", "/api/site-integrations/copy-board", body, sess=sess)  # noqa: E731
+    ok("複製看板：非管理員 403", lambda: post(nobody, {"from": "BD04", "to": p2}).status == 403)
+    ok("複製看板：同一個工地 400", lambda: post(view("ALL"), {"from": p2, "to": p2}).status == 400)
+    ex("UPDATE sites SET board_local=NULL WHERE code=?", p2)
+    # 來源要有作業循環（測試庫的 BD04 本來是空的）：暫時放一份地端覆寫，測完還原
+    src_local = q1("SELECT board_local FROM sites WHERE code='BD04'")["board_local"]
+    src_cfg = json.loads(q1("SELECT board_config FROM sites WHERE code='BD04'")["board_config"] or "{}")
+    ex("UPDATE sites SET board_local=? WHERE code='BD04'", json.dumps({"schedule": {
+        "value": [{"start": "08:00", "end": "08:30", "label": "e2e安全早會"}],
+        "base": src_cfg.get("schedule") or [], "at": "2026-01-01T00:00:00+08:00"}}, ensure_ascii=False))
+    r = post(view("ALL"), {"from": "BD04", "to": p2, "sections": ["schedule"]})
+    ok("複製看板：寫進目標工地的地端覆寫（雲端那份不動）",
+       lambda: r.status == 200 and q1("SELECT board_local FROM sites WHERE code=?", p2)["board_local"],
+       lambda: (r.status, r.data))
+    ok("複製看板：目標已有內容，沒給 force 不蓋掉",
+       lambda: post(view("ALL"), {"from": "BD04", "to": p2, "sections": ["schedule"]}).status == 400)
+    ok("複製看板：來源是空的不複製（不把目標洗成空白）",
+       lambda: post(view("ALL"), {"from": p2, "to": "BD04", "sections": ["announcements"], "force": True}).status == 400
+       or bool(json.loads(q1("SELECT board_config FROM sites WHERE code=?", p2)["board_config"] or "{}")
+               .get("announcements")))
+    ex("UPDATE sites SET board_local=NULL WHERE code=?", p2)
+    ex("UPDATE sites SET board_local=? WHERE code='BD04'", src_local)
+    S = ADMIN
+
+
 SECTIONS = [s01_login, s02_worklog_push, s03_coordination_signing, s04_inspection_void, s05_legacy_flow,
             s06_learning, s07_worklog_day, s08_edit_coordination, s09_closed_finding_edit, s10_pipeline_audit,
             s11_multi_photo, s12a_pdf_per_revision, s12b_revision_guard, s12c_void_rules, s12d_dispositions,
             s12e_finish_failure, s12f_export_cursor, s12g_query_and_cache, s12h_completed_docs, s12i_misc,
             s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review, s18_cctv_library,
-            s17_today_feed, s19_site_scope, s20_projects]
+            s17_today_feed, s19_site_scope, s20_projects, s21_site_integrations]
 
 
 def summary(note=""):

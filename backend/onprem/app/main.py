@@ -127,6 +127,8 @@ BRANDING = {
     "cctv_hazards": cctv.snap_configured(),
     # 首頁「缺失分析」三張圖（/api/findings/analytics）只有地端有；雲端不送就不顯示
     "analytics": True,
+    # 首頁「工地串接狀態」（app/site_onboarding.py）只有地端有；雲端不送就不顯示
+    "site_integrations": True,
     # 閒置幾分鐘自動登出（網頁據此倒數；雲端不送＝不啟用）
     "idle_minutes": SESSION_IDLE_MINUTES,
     # 登入方式：ad＝公司 AD 帳號（登入頁據此改欄位名稱與說明）；雲端不送，視同 local
@@ -1945,9 +1947,11 @@ def health(request: Request, db: Session = Depends(get_db)):
 
 # 搬自雲端 api.mts 的路由（雲端搬回內網，見 docs/搬回內網進度.md）。
 # 掛在最後：同一路徑若 main.py 還留有舊版，舊版會先被比對到——搬過來時要刪掉舊的。
-from . import admin_api, cctv_review_api, form_options_api, forms_flow, worklog_api  # noqa: E402
+from . import (admin_api, cctv_review_api, form_options_api, forms_flow, site_onboarding,  # noqa: E402
+               worklog_api)
 
-for _mod in (forms_flow, form_options_api, worklog_api, cctv_review_api, admin_api):
+# admin_api 最後：它的最後一條是 /api/admin/ 底下的萬用 404
+for _mod in (forms_flow, form_options_api, worklog_api, cctv_review_api, site_onboarding, admin_api):
     app.include_router(_mod.router)
 
 

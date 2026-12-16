@@ -52,6 +52,7 @@ INCLUDE = [
     "backend/tools/migrate_cloud.py",
     "backend/tools/reclassify_worklog.py",
     "backend/tools/board_local.py",
+    "backend/tools/site_onboard.py",
     "backend/tools/cctv_review.py",
     "backend/tools/cctv_review_prompt.md",
     "backend/tools/make_deploy_package.py",
@@ -65,6 +66,7 @@ INCLUDE = [
     "docs/資訊處部署手冊.md",
     "docs/地端正式部署評估.md",
     "docs/監視器危害辨識.md",
+    "docs/新工地串接開辦.md",
     "docs/搬回內網進度.md",
 ]
 # 就算在 INCLUDE 範圍內也不放

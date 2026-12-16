@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工地串接狀態</title>
+<link rel="stylesheet" href="/static/brand.css">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .integ-head { display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap; }
+  .integ-head h2 { margin: 0; }
+  .integ-head .score { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .integ td { vertical-align: top; }
+  .integ td:first-child { white-space: nowrap; font-weight: 600; }
+  .integ td.state { white-space: nowrap; width: 5.5em; }
+  .integ .cams { margin: .25rem 0 0; padding-left: 1.1rem; color: var(--fg-muted); font-size: .8125rem; }
+  .integ .meta { color: var(--fg-muted); font-size: .8125rem; white-space: nowrap; }
+  .copy-row { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; margin-top: var(--sp-2); }
+  .copy-row select { width: auto; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand" id="brand"></div>
+  <div class="spacer"></div>
+  <a href="/static/home.html"><button class="ghost">首頁</button></a>
+</div>
+
+<div class="wrap wide">
+  <div class="page-head">
+    <div class="eyebrow">Site Integrations</div>
+    <h1>工地串接狀態</h1>
+    <p class="lede">每個工務所的資料來源接好了沒、最後一筆何時進來。只讀設定與資料庫，不連設備，不顯示網址與帳密。
+      新增來源照「新工地串接開辦」文件用開辦工具（backend/tools/site_onboard.py）加。</p>
+    <p class="muted" id="scope"></p>
+  </div>
+  <div id="list">載入中…</div>
+</div>
+
+<script src="/static/common.js"></script>
+<script>
+const STATE = { ok: ['ok', '正常'], warn: ['warn', '要看'], unset: ['', '未設定'], missing: ['bad', '缺'], error: ['bad', '錯誤'] };
+let data = null;
+
+(async () => {
+  renderBrand('system_name');
+  const r = await API.get('/api/me');
+  if (!r.user) { location.href = '/static/index.html'; return; }
+  if (r.user.role !== 'admin') {
+    document.querySelector('.wrap').innerHTML =
+      '<div class="card"><h2>權限不足</h2><p>本頁僅系統管理員可使用。</p></div>';
+    return;
+  }
+  await load();
+})();
+
+async function load() {
+  try {
+    data = await API.get('/api/site-integrations');
+  } catch (e) {
+    document.getElementById('list').innerHTML = `<div class="card"><h2>讀不到串接狀態</h2>
+      <p>${esc(e.message || '')}</p><p class="muted">剛更新程式的話，服務要重開後這一頁才會有資料。</p></div>`;
+    return;
+  }
+  document.getElementById('scope').textContent = data.view_project
+    ? `目前只看首頁選的工務所；要看全部，回首頁選「全部」。` : '';
+  const all = data.projects.map(p => ({ code: p.primary, name: p.name }));
+  document.getElementById('list').innerHTML = data.projects.length ? data.projects.map(p => `
+    <div class="card">
+      <div class="integ-head">
+        <h2>${esc(p.name)}</h2>
+        <span class="muted">${esc(p.sites.join('、'))}</span>
+        <span class="score tag ${p.ready === p.total ? 'ok' : 'warn'}">${p.ready}/${p.total} 項正常</span>
+      </div>
+      <div class="table-scroll"><table class="integ">
+        <thead><tr><th>來源</th><th>狀態</th><th>說明</th><th>最後一筆</th></tr></thead>
+        <tbody>${p.items.map(it => {
+          const [cls, txt] = STATE[it.state] || ['', it.state];
+          const cams = (it.configured || []);
+          return `<tr>
+            <td>${esc(it.label)}</td>
+            <td class="state"><span class="tag ${cls}">${txt}</span></td>
+            <td>${esc(it.detail)}${it.count ? `<div class="meta">${esc(it.count)}</div>` : ''}
+              ${cams.length ? `<ul class="cams">${cams.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+              ${it.key === 'board' && it.state === 'unset' ? copyRow(p, all) : ''}</td>
+            <td class="meta">${esc(it.last || '')}</td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>
+    </div>`).join('') : '<div class="card"><p>沒有工務所（設定檔沒有 PRIMARY_SITE_CODE／PROJECTS）。</p></div>';
+}
+
+function copyRow(p, all) {
+  const others = all.filter(o => o.code !== p.primary);
+  if (!others.length) return '';
+  return `<div class="copy-row">
+    <span class="meta">從</span>
+    <select id="cp-${esc(p.primary)}">${others.map(o => `<option value="${esc(o.code)}">${esc(o.name)}</option>`).join('')}</select>
+    <span class="meta">複製作業循環到這裡</span>
+    <button class="ghost" data-copy="${esc(p.primary)}" data-name="${esc(p.name)}">複製</button>
+  </div>`;
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button[data-copy]');
+  if (b) copyBoard(b.dataset.copy, b.dataset.name);
+});
+
+async function copyBoard(dst, dstName) {
+  const sel = document.getElementById('cp-' + dst);
+  const src = sel.value, srcName = sel.options[sel.selectedIndex].text;
+  if (!confirm(`把「${srcName}」看板目前的作業循環，複製成「${dstName}」的看板作業循環？\n`
+               + `（只改內網看板；之後在看板管理或雲端改了作業循環，以新改的為準）`)) return;
+  try {
+    const r = await API.post('/api/site-integrations/copy-board', { from: src, to: dst, sections: ['schedule'] });
+    toast('已複製');
+    await load();
+  } catch (e) {
+    toast(e.message || '複製失敗');
+  }
+}
+</script>
+</body>
+</html>

@@ -19,6 +19,8 @@ uploads/
 # 環境設定
 .env
 .env.*
+# 開辦工具（backend/tools/site_onboard.py）改設定檔前的備份——內含真實帳密
+config_backups/
 !.env.example
 !.env.onprem.example
 # 工地檢視器的設定檔名（envfile.py 也認得它）——內含真實帳密

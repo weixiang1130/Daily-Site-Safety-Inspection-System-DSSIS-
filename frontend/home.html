@@ -182,6 +182,7 @@
       <div class="entries">
         <a class="entry hidden" id="boardSetLink" href="/static/board-settings.html"><span><b>看板管理</b><small>聯絡人、作業循環、公告、無災害起算</small></span><span class="go">›</span></a>
         <a class="entry hidden" id="worklogLink" href="/static/worklog.html"><span><b>出工資料庫</b><small>匯出分析</small></span><span class="go">›</span></a>
+        <a class="entry hidden" id="integLink" href="/static/site-integrations.html"><span><b>工地串接狀態</b><small>各工務所的監視器、門禁、氣象、出工、列控表接好了沒</small></span><span class="go">›</span></a>
         <a class="entry hidden" id="adminLink" href="/static/admin.html"><span><b>系統管理</b><small>工地、廠商、密碼</small></span><span class="go">›</span></a>
       </div>
     </div>
@@ -309,6 +310,7 @@ async function loadFeed(brand) {
   // 系統管理的 API 只在雲端：地端送 admin_page=false 就不顯示入口
   const adminOk = me.role === 'admin' && brand.admin_page !== false;
   show('adminLink', adminOk);
+  show('integLink', me.role === 'admin' && brand.site_integrations === true);
   show('adminGroup', brand.war_room || (brand.worklog_db && ['admin', 'manager', 'safety'].includes(me.role))
                      || adminOk);
   // 現場監控那組不顯示時，章節編號往前補
