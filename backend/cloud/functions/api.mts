@@ -934,7 +934,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
           out.projects[code] = po;
         }
       }
-      // 其他工地的今日出工：協議表帶入用，不進 buildBoardData（看板只顯示主場站）。
+      // 其他工地的今日出工：協議表帶入用，不進 buildBoardData（看板只顯示各工務所的主場站）。
       // 逐工地合併：這輪抓不到的工地沒有出現，保留上一份
       if (inc.worklog_sites && typeof inc.worklog_sites === "object" && !Array.isArray(inc.worklog_sites)) {
         out.worklog_sites = { ...(prev.worklog_sites || {}) };
