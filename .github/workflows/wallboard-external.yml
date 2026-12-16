@@ -20,6 +20,12 @@
 #     BUILDING_LABELS       例：BD04:辦公棟,BD05:住宅棟
 #     PRIMARY_SITE_CODE     主場站代碼，例：BD04
 #     CLOUD_INGEST_URL      例：https://safety-ops-dssis.netlify.app/api/v1/ingest/external
+#   第二個以上的工務所（雲端看板可切換工務所，2026-12-16）：
+#     Variables  PROJECTS       與 Netlify 環境變數同一個值，例：{"BD10":{}}
+#                CWA_STATIONS   氣象署測站對工地代碼的 JSON（沒有自己微型氣象站的工務所借用）
+#     Secrets    CWA_API_KEY    氣象署開放資料授權碼
+#                WORKLOG_URL_<主場站代碼> 或 WORKLOG_SOURCES：該工務所的出工來源
+#     沒設 PROJECTS＝只推第一個工務所（與之前相同）；沒設 CWA_*＝那個工務所的看板不顯示氣象。
 #
 # 專案值放 Secrets/Variables、不寫進這支 YAML——公開 repo 不留任何工地資訊。
 #
@@ -103,8 +109,12 @@ jobs:
           WEATHER_API_PASS: ${{ secrets.WEATHER_API_PASS }}
           WEATHER_SITE_MAP: ${{ vars.WEATHER_SITE_MAP }}
           WORKLOG_SHEET_URL: ${{ secrets.WORKLOG_SHEET_URL }}
-          # 其他工地的今日出工（協議表帶入）目前關閉：填報頁只有主場站，抓了沒人用。
-          # 要開時在這裡補 WORKLOG_URL_<工地代碼>／WORKLOG_SOURCES，見 run_external._site_worklogs
+          # 其他工務所的出工：看板（PROJECTS 的工務所）與協議表帶入（run_external._site_worklogs）
+          WORKLOG_URL_BD10: ${{ secrets.WORKLOG_URL_BD10 }}
+          WORKLOG_SOURCES: ${{ secrets.WORKLOG_SOURCES }}
+          PROJECTS: ${{ vars.PROJECTS }}
+          CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
+          CWA_STATIONS: ${{ vars.CWA_STATIONS }}
           BUILDING_LABELS: ${{ vars.BUILDING_LABELS }}
           PRIMARY_SITE_CODE: ${{ vars.PRIMARY_SITE_CODE }}
           CLOUD_INGEST_URL: ${{ vars.CLOUD_INGEST_URL }}

@@ -36,6 +36,13 @@
     CLOUD_INGEST_URL             例：https://<站台>/api/v1/ingest/external
     CLOUD_INGEST_TOKEN           對應雲端 WALL_INGEST_TOKEN
 
+    第二個以上的工務所（2026-12-16 起，雲端看板可切換工務所）：
+    PROJECTS                     與 Netlify 同一個值，例：{"BD10":{}}；沒設＝只有第一個工務所
+    WORKLOG_URL_<主場站代碼>       該工務所的出工來源（或寫在 WORKLOG_SOURCES）
+    CWA_API_KEY（Secret）／CWA_STATIONS  沒有自己微型氣象站的工務所借用氣象署鄰近測站；
+                                 沒設＝那個工務所的看板不顯示氣象
+    兩組以上時第一組照舊推頂層，其他工務所各推一份到 projects.<主場站>。
+
 失敗處理
 --------
 任何一支收集程式失敗時，**不推那一塊**（雲端保留上一份好的資料與它的
@@ -81,18 +88,28 @@ HISTORY_DAYS = 70          # 每日出工總數回推天數（雲端累積，供
 
 
 def _seed_primary_site(db) -> None:
-    """氣象站收集把測站對到工地代碼；暫存庫是空的，先塞一筆主場站，
-    讓 environment_snapshot 能把 site_code 對回工地（對不到只是少了
-    工地名，不影響數值）。"""
+    """氣象站收集把測站對到工地代碼；暫存庫是空的，先塞主場站（有設 PROJECTS 時每個
+    工務所的主場站都塞），讓 environment_snapshot 能把 site_code 對回工地（對不到只是
+    少了工地名，不影響數值）。"""
     code = (os.environ.get("PRIMARY_SITE_CODE") or "").strip()
-    if not code or db.query(Site).filter(Site.code == code).first():
-        return
-    db.add(Site(code=code, name=os.environ.get("PRIMARY_SITE_NAME") or code,
-                active=True, sort_order=0))
+    codes = [code] + [p for p, _ in _project_groups()[1:]]
+    for i, c in enumerate(codes):
+        if not c or db.query(Site).filter(Site.code == c).first():
+            continue
+        name = (os.environ.get("PRIMARY_SITE_NAME") or c) if i == 0 else c
+        db.add(Site(code=c, name=name, active=True, sort_order=i))
     db.commit()
 
 
-LABELS = {"weather": "微型氣象站", "worklog": "出工回報", "news": "職安新知"}
+def _project_groups() -> list:
+    """[(主場站, {工地代碼})]，依 app/projects.py（PRIMARY_SITE_CODE＋BUILDING_LABELS 是第一組，
+    其他在 PROJECTS）。只有一組時看板照舊只推頂層；兩組以上，第一組推頂層、其他各推一份到
+    projects.<主場站>，雲端看板依選的工務所取。"""
+    from app import projects
+    return [(g["primary"], set(g["sites"])) for g in projects.groups()]
+
+
+LABELS = {"weather": "微型氣象站", "worklog": "出工回報", "news": "職安新知", "cwa": "氣象署參考測站"}
 RETRY_WAIT_SEC = 30
 
 # 來源壞掉、短期修不好時的暫停開關（環境變數設 true）。暫停的那一塊不抓、
@@ -125,9 +142,13 @@ def _run_collectors() -> dict:
     stdout 導到 stderr。"""
     import contextlib
 
-    from collectors import osha_news, weather, worklog
+    from collectors import osha_news, weather, weather_cwa, worklog
     fns = {"weather": weather.poll_once, "worklog": worklog.poll_once,
            "news": osha_news.poll_once}
+    # 氣象署鄰近測站：沒有自己微型氣象站的工務所借用（CWA_API_KEY＋CWA_STATIONS 都設了才抓）。
+    # 地端是氣象收集的常駐迴圈順帶抓，這裡是一輪一次，要自己呼叫
+    if weather_cwa.configured():
+        fns["cwa"] = weather_cwa.poll_once
     with contextlib.redirect_stdout(sys.stderr):
         # transient=None 代表「人為暫停」，與失敗分開處理
         result = {name: (False, f"已暫停（{PAUSE_FLAGS[name]}）", None) if _paused(name)
@@ -153,26 +174,74 @@ def _read_external(db, ok: dict) -> dict:
            "generated_at": datetime.now().isoformat(timespec="seconds"),
            "failed": sorted(n for n, good in ok.items() if not good)}
 
-    if ok.get("weather"):
+    # 工務所分組：兩組以上時第一組放頂層、其他放 projects.<主場站>；只有一組＝不依工地過濾（與分組前相同）
+    groups = _project_groups()
+    multi = len(groups) > 1
+    allc = set().union(*(c for _, c in groups)) if multi else set()
+    first_codes = groups[0][1] if multi else None
+    others = groups[1:] if multi else []
+    proj: dict = {p: {} for p, _ in others}
+
+    def pick_station(env_all, primary, codes, first):
+        """同地端看板（app.main.board_data）：工務所主場站自己的測站優先，氣象署參考測站其次，
+        再其次同工務所任一站。沒對應到任何工務所的測站算第一個工務所的。"""
+        if codes is not None:
+            env_all = [s for s in env_all
+                       if s.get("site_code") in codes or (first and s.get("site_code") not in allc)]
+        return (next((s for s in env_all if s.get("site_code") == primary and not s.get("reference")), None)
+                or next((s for s in env_all if s.get("site_code") == primary), None)
+                or (env_all[0] if env_all else None))
+
+    if ok.get("weather") or ok.get("cwa"):
         primary = (os.environ.get("PRIMARY_SITE_CODE") or "").strip()
         env_all = environment_snapshot(db)
-        out["station"] = next((s for s in env_all if s.get("site_code") == primary),
-                              env_all[0] if env_all else None)
+        if ok.get("weather"):
+            out["station"] = (pick_station(env_all, groups[0][0], first_codes, True) if multi
+                              else next((s for s in env_all if s.get("site_code") == primary),
+                                        env_all[0] if env_all else None))
+        # 其他工務所：找得到測站就送（微型氣象站平台與氣象署各自成敗，一邊掛了不拖累另一邊）；
+        # 找不到時只有兩邊都成功才送 null（看板顯示「—」，不會一直「尚未收到」），
+        # 有一邊失敗就不送、雲端保留上一份
+        for p, codes in others:
+            st = pick_station(env_all, p, codes, False)
+            if st is not None or (ok.get("weather") and ok.get("cwa", True)):
+                proj[p]["station"] = st
 
-    if ok.get("worklog"):
-        wl, out["worklog"] = worklog_section(db, today)
-        out["hazards"] = hazards_section(wl)          # 雲端沒有列控表
+    def day_totals(codes) -> dict:
         # 每日出工總數：暫存庫每次清空，無法自己累積歷史——把試算表現有的
         # 各日總數送上雲端，由雲端逐日合併保存，上月人日在雲端算。
         since = today - timedelta(days=HISTORY_DAYS)
         totals: dict = {}
-        for w in (db.query(WorkLog)
-                  .filter(WorkLog.report_date >= since,
-                          WorkLog.report_date <= today).all()):
+        q = db.query(WorkLog).filter(WorkLog.report_date >= since, WorkLog.report_date <= today)
+        if codes is not None:
+            q = q.filter(WorkLog.site_code.in_(sorted(codes)))
+        for w in q.all():
             k = w.report_date.isoformat()
             totals[k] = totals.get(k, 0) + (w.headcount or 0)
-        out["daily_totals"] = totals
+        return totals
+
+    def fetched(codes) -> bool:
+        # 這個工務所的來源這輪有沒有抓到：暫存庫每輪清空，抓到就一定有列（試算表留有歷史）。
+        # 兩個以上來源時收集程式逐工地吞掉錯誤、整體仍算成功，所以要逐工務所看
+        return db.query(WorkLog.id).filter(WorkLog.site_code.in_(sorted(codes))).first() is not None
+
+    if ok.get("worklog"):
+        # 沒抓到的工務所不送，雲端保留上一份——送空的會讓看板以為今天沒人出工
+        if first_codes is None or fetched(first_codes):
+            wl, out["worklog"] = worklog_section(db, today, first_codes)
+            out["hazards"] = hazards_section(wl)          # 雲端沒有列控表
+            out["daily_totals"] = day_totals(first_codes)
         out["worklog_sites"] = _site_worklogs(today)
+        for p, codes in others:
+            if not fetched(codes):
+                continue
+            wl2, proj[p]["worklog"] = worklog_section(db, today, codes)
+            proj[p]["hazards"] = hazards_section(wl2)
+            proj[p]["daily_totals"] = day_totals(codes)
+
+    proj = {p: v for p, v in proj.items() if v}
+    if proj:
+        out["projects"] = proj
 
     if ok.get("news"):
         out["news"] = news_section(db)

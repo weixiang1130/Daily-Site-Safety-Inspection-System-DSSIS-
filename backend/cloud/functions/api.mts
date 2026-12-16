@@ -53,7 +53,8 @@ function envPairs(name: string): Record<string, string> {
 // 第一個工務所＝PRIMARY_SITE_CODE＋BUILDING_LABELS（舊設定，照舊）；其餘來自 PROJECTS，
 // JSON：{"主場站代碼": {"工地代碼": "棟別或空字串", …}} 或 {"主場站代碼": ["工地代碼", …]}。
 // 前端（common.js 的 fillableSites／buildingList）據此在填報選單列出每個工務所的主場站，
-// 棟別依工務所切換；不分棟的工務所棟別留空。不送名稱：雲端不做首頁的工務所切換。
+// 棟別依工務所切換；不分棟的工務所棟別留空。不送名稱：品牌設定不需登入、由 CDN 公開快取，
+// 工地名稱不放在這裡——首頁登入後從 /api/sites 補上名稱再顯示工務所切換。
 type Project = { primary: string; sites: Record<string, string> };
 function cloudProjects(): Project[] {
   const CODE = /^[A-Za-z0-9_-]{1,32}$/;
@@ -91,6 +92,34 @@ function cloudProjects(): Project[] {
   return out;
 }
 
+const PROJECTS = cloudProjects();
+
+// 「現在看哪個工務所」（2026-12-16）：首頁選的工務所存在 cookie（與地端同名 sops_project），
+// 清單、缺失概況、看板依它只列那個工務所的工地。雲端沒有依工地的權限，這只是檢視範圍，
+// 每個人都能切換。網址 ?project= 優先：大螢幕的權杖網址沒有 cookie，靠網址指定。
+// 不是設定裡的工務所（或選「全部」）＝""＝不分工務所；只有一個工務所時一律 ""。
+const VIEW_PROJECT_COOKIE = "sops_project";
+function viewProject(req: Request, url?: URL): string {
+  if (PROJECTS.length < 2) return "";
+  const fromUrl = url?.searchParams.get("project");
+  const m = (req.headers.get("cookie") || "").match(/(?:^|;\s*)sops_project=([^;]*)/);
+  let raw = fromUrl ?? (m ? m[1] : "");
+  try { raw = decodeURIComponent(raw); } catch { /* 壞掉的 cookie 當沒選 */ }
+  const v = raw.trim();
+  return PROJECTS.some((g) => g.primary === v) ? v : "";
+}
+
+/** 工務所涵蓋的工地代碼；"" 或不認得＝null（不篩）。 */
+function projectCodes(vp: string): string[] | null {
+  const g = vp ? PROJECTS.find((x) => x.primary === vp) : undefined;
+  return g ? Object.keys(g.sites) : null;
+}
+
+/** 工務所設定的簽章：設定改了（加工務所、搬工地），看板的 DB 快取要重算。 */
+function projectsSig(): string {
+  return JSON.stringify(PROJECTS.map((g) => [g.primary, Object.keys(g.sites)]));
+}
+
 const BRANDING = {
   system_name: Netlify.env.get("SYSTEM_NAME") || "職安填報系統",
   war_room_name: Netlify.env.get("WAR_ROOM_NAME") || "職安戰情室",
@@ -105,7 +134,7 @@ const BRANDING = {
   // 棟別選項，來自 BUILDING_LABELS（code:標籤,…）的標籤值、依序去重。
   // 未設定時前端退回預設清單（frontend/common.js 的 BUILDINGS）。
   buildings: [...new Set(Object.values(envPairs("BUILDING_LABELS")))],
-  projects: cloudProjects(),
+  projects: PROJECTS,
   // 雲端的戰情室是「唯讀看板」：顯示地端每 5 分鐘推上來的快照，
   // 不查資料庫、不接監視器（監視畫面用串流的方式放雲端會在兩週內
   // 燒光免費額度，算式見 docs/地端戰情室.md）。首頁入口因此打開。
@@ -283,20 +312,23 @@ function primaryCode(): string {
 /** 缺失三數（首頁概況與工地看板共用同一份口徑）。逾期條件須與地端
  *  Finding.is_overdue 一致——改這裡時兩邊要一起改。as_of 取資料庫時鐘，
  *  供快取寫入時判斷新舊。 */
-async function findingStats() {
+async function findingStats(codes: string[] | null = null) {
+  // codes＝只算這些工地代碼（一個工務所）；null＝全部工地
   const today = todayISO();
   const rows = await db.sql`
     SELECT
       -- 今日＝今天新填的。作業日期不行：多數的單隔天才補填，永遠算不進「今日」
-      COUNT(*) FILTER (WHERE (created_at AT TIME ZONE 'Asia/Taipei')::date = ${today}::date) AS findings_today,
-      COUNT(*) FILTER (WHERE status IN ('open', 'fixed'))     AS open,
+      COUNT(*) FILTER (WHERE (f.created_at AT TIME ZONE 'Asia/Taipei')::date = ${today}::date) AS findings_today,
+      COUNT(*) FILTER (WHERE f.status IN ('open', 'fixed'))   AS open,
       COUNT(*) FILTER (
-        WHERE action_type = 'scheduled'
-          AND due_date IS NOT NULL
-          AND status NOT IN ('verified', 'closed')
-          AND due_date < ${today}::date)                       AS overdue,
+        WHERE f.action_type = 'scheduled'
+          AND f.due_date IS NOT NULL
+          AND f.status NOT IN ('verified', 'closed')
+          AND f.due_date < ${today}::date)                     AS overdue,
       clock_timestamp()                                         AS as_of
-    FROM findings`;
+    FROM findings f
+    WHERE (${codes}::text[] IS NULL
+           OR f.site_id IN (SELECT id FROM sites WHERE code = ANY(${codes}::text[])))`;
   const r: any = rows[0] || {};
   return {
     findings_today: Number(r.findings_today || 0),
@@ -322,12 +354,27 @@ async function computeDbSections() {
       SELECT id, code, name, active, board_config, board_revision
       FROM sites WHERE active = TRUE ORDER BY sort_order, id LIMIT 1`;
   }
+  // 兩個以上工務所時，每個工務所各一份缺失三數與看板設定（看板、首頁概況依選的工務所取）
+  const projects: Record<string, any> = {};
+  if (PROJECTS.length > 1) {
+    await Promise.all(PROJECTS.map(async (g) => {
+      const [ps, rows] = await Promise.all([findingStats(Object.keys(g.sites)), db.sql`
+        SELECT id, code, name, active, board_config, board_revision
+        FROM sites WHERE code = ${g.primary} AND active = TRUE`]);
+      projects[g.primary] = {
+        stats: { findings_today: ps.findings_today, open: ps.open, overdue: ps.overdue },
+        board: rows[0] ? boardPayload(rows[0]) : null,
+      };
+    }));
+  }
   return {
     stats: { findings_today: st.findings_today, open: st.open, overdue: st.overdue },
     stats_date: st.date,
     as_of: st.as_of,
     primary_code: code,
     board: site ? boardPayload(site) : null,
+    projects,
+    projects_sig: projectsSig(),
   };
 }
 
@@ -336,7 +383,7 @@ async function computeDbSections() {
 async function writeDbSections(sec: any) {
   const cur = await readJsonBlob(DBSECTIONS_KEY);
   if (cur && cur.stats_date === sec.stats_date && cur.primary_code === sec.primary_code
-      && Number(cur.as_of) > Number(sec.as_of)) return;
+      && cur.projects_sig === sec.projects_sig && Number(cur.as_of) > Number(sec.as_of)) return;
   await files().set(DBSECTIONS_KEY, JSON.stringify(sec),
     { metadata: { pushed_at: new Date().toISOString() } });
 }
@@ -451,18 +498,34 @@ async function faceHeadcount(): Promise<any> {
  *  算的）、主場站代碼變了（Blob 不隨部署清除）。一天最多喚醒一次。 */
 async function dbSections() {
   let sec = await readJsonBlob(DBSECTIONS_KEY);
-  if (!sec || sec.stats_date !== todayISO() || sec.primary_code !== primaryCode()) {
+  if (!sec || sec.stats_date !== todayISO() || sec.primary_code !== primaryCode()
+      || sec.projects_sig !== projectsSig()) {
     sec = await computeDbSections();
     try { await writeDbSections(sec); } catch { /* 盡力 */ }
   }
   return sec;
 }
 
-/** 合併外部 Blob 與 DB 快取成看板整頁。 */
-async function buildBoardData() {
-  const headcountP = faceHeadcount();      // 與其他讀取同時進行
-  const ext = (await readJsonBlob(EXTERNAL_KEY)) || {};
-  const sec = await dbSections();
+/** 合併外部 Blob 與 DB 快取成看板整頁。vp＝要看的工務所主場站（""＝第一個工務所）。
+ *  第一個工務所的外部區塊在 Blob 頂層（原本的格式），其他工務所在 projects.<主場站>
+ *  （GitHub 排程依工務所各推一份）；職安新知與收集失敗清單共用頂層。 */
+async function buildBoardData(vp = "") {
+  const first = PROJECTS[0]?.primary || "";
+  const multi = PROJECTS.length > 1;
+  // 門禁在場人數只接第一個工務所（FACE_SITE_MAP 對它的主場站）：別的工務所不顯示，
+  // 不能把別處的人數掛到這個工地。看第一個工務所時先開始抓，與其他讀取同時進行
+  const hcEarly = !multi || !vp || vp === first ? faceHeadcount() : null;
+  const [all0, sec0] = await Promise.all([readJsonBlob(EXTERNAL_KEY), dbSections()]);
+  const all = all0 || {};
+  // 工務所主場站停用或不存在時 DB 快取裡沒有它的看板：選了它也退回第一個工務所，
+  // 看板不會整頁 404、切換選單也還在；切換選單不列這種工務所
+  const usable = (p: string) => p === first || !!sec0.projects?.[p]?.board;
+  let cur = multi ? (vp || first) : "";
+  if (multi && !usable(cur)) cur = first;
+  const other = multi && cur !== first;
+  const headcountP = other ? Promise.resolve(null) : (hcEarly ?? faceHeadcount());
+  const ext = other ? (all.projects?.[cur] || {}) : all;
+  const sec = multi && sec0.projects?.[cur] ? sec0.projects[cur] : sec0;
 
   // 資料新舊只看「會變的外部區塊」：氣象與出工各自最後成功送達的時間取
   // 較舊者。任一塊從未送達就回 null，前端顯示「尚未收到」，不拿別的時間遮過去。
@@ -477,15 +540,19 @@ async function buildBoardData() {
   return {
     generated_at,
     stale_after_min: WALL_STALE_AFTER_MIN,
-    failed: ext.failed || [],
+    failed: all.failed || [],
     station: ext.station ?? null,
     stats: sec.stats,
     worklog: ext.worklog ?? { date: todayISO(), total: 0, rows: [] },
     record: computeRecord(sec.board?.config?.safety || {}, lastMonthMandays(ext)),
     hazards: ext.hazards ?? [],
-    news: ext.news ?? [],
+    news: all.news ?? [],
     board: sec.board,
     headcount: await headcountP,
+    project: cur,
+    // 看板的工務所切換：名稱取各工務所主場站的工地名（DB 快取裡本來就有），不為此查資料庫
+    projects: multi ? PROJECTS.filter((g) => usable(g.primary)).map((g) => ({
+      primary: g.primary, name: sec0.projects?.[g.primary]?.board?.site_name || g.primary })) : [],
   };
 }
 
@@ -573,6 +640,8 @@ const READ_CACHE = /^\/api\/(sites|vendors|vendors\/hints|forms|forms\/[A-Za-z0-
  *  照片要排除：現場填表時先逐張上傳照片才送出，每張都讓存檔失效的話，送出前的讀取都會叫醒資料庫。 */
 const NO_INVALIDATE = /^\/api\/(login|logout|upload\/photo|v1\/ingest\/(external|wallboard|brand\/(mark|wordmark)))$/;
 const READ_GEN_KEY = "gen.json";
+// 依「現在看哪個工務所」篩的清單：存檔鍵要帶工務所，兩個工務所才不會讀到對方的存檔
+const PROJECT_SCOPED = /^\/api\/(findings|inspections|coordinations|sign\/pending)$/;
 // 表單範本只有 migration 會改（API 沒有寫入路徑），只隨部署失效、不跟著填報失效：
 // 現場選表單類別時抓的 /api/forms/<代碼> 有 28 種，沒辦法逐一預存
 const DEPLOY_ONLY = /^\/api\/forms(\/[A-Za-z0-9]+)?$/;
@@ -596,7 +665,8 @@ async function cachedRead(req: Request, ctx: Context, url: URL, p: string): Prom
   const deployId = (ctx as any)?.deploy?.id || "";
   const tag = deployId && DEPLOY_ONLY.test(p) ? `${deployId}|deploy-only`
     : `${deployId}|${gen}|${todayISO()}`;
-  const key = "read/" + createHash("sha256").update(p + url.search).digest("hex").slice(0, 32);
+  const scope = PROJECT_SCOPED.test(p) ? "|vp=" + viewProject(req, url) : "";
+  const key = "read/" + createHash("sha256").update(p + url.search + scope).digest("hex").slice(0, 32);
   try {
     const hit: any = await store.get(key, { type: "json" });
     if (hit && hit.tag === tag) return json(hit.data, { headers: { "x-read-cache": "hit" } });
@@ -641,15 +711,25 @@ export default async (req: Request, ctx: Context): Promise<Response> => {
 async function prewarmReads(req: Request, ctx: Context) {
   const cookie = req.headers.get("cookie");
   if (!cookie || !(await readSession(req))) return;
-  // 主場站 id 取自看板快取（refreshBoardCache 同時在跑，讀到舊的也是同一個工地）；
-  // 還沒有快取（新站台第一次寫入）才現算
-  const site = (await readJsonBlob(DBSECTIONS_KEY))?.board?.site_id ?? (await dbSections()).board?.site_id;
-  const paths = PREWARM.filter((x) => site || !x.includes("{site}"))
-    .map((x) => x.replace("{site}", String(site)));
-  await Promise.all(paths.map(async (path) => {
+  // 主場站 id 取自看板快取（refreshBoardCache 同時在跑，讀到舊的也是同一個工地）。走 dbSections：
+  // 沒有快取、跨日，或工務所設定改了（部署前寫的快取沒有各工務所的主場站）才現算
+  const sec = await dbSections();
+  // 每個工務所的主場站各存一份（填報頁的廠商提示、預設清單依工地讀）
+  const sites = [...new Set([sec?.board?.site_id,
+    ...Object.values<any>(sec?.projects || {}).map((x) => x?.board?.site_id)].filter(Boolean))];
+  const paths = PREWARM.flatMap((x) => x.includes("{site}") ? sites.map((s) => x.replace("{site}", String(s))) : [x]);
+  // 依工務所篩的清單每個工務所（與「全部」）各存一份：下一個人不管選哪個工務所都讀得到存檔
+  const vps = PROJECTS.length > 1 ? ["", ...PROJECTS.map((g) => g.primary)] : [""];
+  const base = cookie.split(/;\s*/).filter((c) => !c.startsWith(VIEW_PROJECT_COOKIE + "=")).join("; ");
+  const jobs = paths.flatMap((path) => {
+    const pathname = new URL(path, req.url).pathname;
+    return (PROJECT_SCOPED.test(pathname) ? vps : [""])
+      .map((vp) => [path, vp ? `${base}; ${VIEW_PROJECT_COOKIE}=${vp}` : base]);
+  });
+  await Promise.all(jobs.map(async ([path, ck]) => {
     try {
       const url = new URL(path, req.url);
-      await cachedRead(new Request(url, { headers: { cookie } }), ctx, url, url.pathname);
+      await cachedRead(new Request(url, { headers: { cookie: ck } }), ctx, url, url.pathname);
     } catch (e) {
       console.warn("[read-cache] 預存失敗", path, (e as any)?.message || e);
     }
@@ -802,7 +882,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
       try {
         inc = JSON.parse(await req.text());
         if (!inc || typeof inc !== "object" || Array.isArray(inc)) throw 0;
-        if (!["station", "worklog", "worklog_sites", "news"].some((k) => k in inc)) throw 0;
+        if (!["station", "worklog", "worklog_sites", "news", "projects"].some((k) => k in inc)) throw 0;
         if ("worklog" in inc && !Array.isArray(inc.worklog?.rows)) throw 0;
         if ("news" in inc && !Array.isArray(inc.news)) throw 0;
         if ("daily_totals" in inc && (!inc.daily_totals || typeof inc.daily_totals !== "object"
@@ -818,14 +898,41 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
         out.station = inc.station;
         out.section_at.station = at;
       }
+      // 每日出工總數逐日合併保存（推送只帶最近幾十天），超過保存天數的丟掉
+      const mergeTotals = (old: any, add: any) => {
+        const merged: Record<string, number> = { ...(old || {}), ...(add || {}) };
+        const cutoff = new Date(Date.now() - DAILY_TOTALS_KEEP_DAYS * 86400000).toISOString().slice(0, 10);
+        for (const d of Object.keys(merged)) if (d < cutoff) delete merged[d];
+        return merged;
+      };
       if ("worklog" in inc) {
         out.worklog = inc.worklog;
         out.hazards = Array.isArray(inc.hazards) ? inc.hazards : [];
         out.section_at.worklog = at;
-        const merged: Record<string, number> = { ...(prev.daily_totals || {}), ...(inc.daily_totals || {}) };
-        const cutoff = new Date(Date.now() - DAILY_TOTALS_KEEP_DAYS * 86400000).toISOString().slice(0, 10);
-        for (const d of Object.keys(merged)) if (d < cutoff) delete merged[d];
-        out.daily_totals = merged;
+        out.daily_totals = mergeTotals(prev.daily_totals, inc.daily_totals);
+      }
+      // 第一個工務所以外的工務所（PROJECTS）：各自一份氣象／出工／危害／每日總數，
+      // 規則同上——逐工務所、逐區塊合併，這輪沒送的工務所或區塊保留上一份與它的時間戳
+      if (inc.projects && typeof inc.projects === "object" && !Array.isArray(inc.projects)) {
+        out.projects = { ...(prev.projects || {}) };
+        for (const [code, v] of Object.entries<any>(inc.projects)) {
+          if (!SITE_CODE_RE.test(code) || !v || typeof v !== "object" || Array.isArray(v)) continue;
+          const pv = prev.projects?.[code] || {};
+          const po: any = { ...pv, section_at: { ...(pv.section_at || {}) } };
+          if ("station" in v) {
+            po.station = v.station;
+            po.section_at.station = at;
+          }
+          if ("worklog" in v && Array.isArray(v.worklog?.rows)) {
+            po.worklog = v.worklog;
+            po.hazards = Array.isArray(v.hazards) ? v.hazards : [];
+            po.section_at.worklog = at;
+            const add = v.daily_totals && typeof v.daily_totals === "object" && !Array.isArray(v.daily_totals)
+              ? v.daily_totals : {};
+            po.daily_totals = mergeTotals(pv.daily_totals, add);
+          }
+          out.projects[code] = po;
+        }
       }
       // 其他工地的今日出工：協議表帶入用，不進 buildBoardData（看板只顯示主場站）。
       // 逐工地合併：這輪抓不到的工地沒有出現，保留上一份
@@ -1063,7 +1170,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
     // 工地看板（五區塊）的雲端自主來源：合併「外部 Blob」（GitHub 排程推的
     // 氣象/出工/新知/危害）與「DB 快取 Blob」（填報時事件驅動更新的缺失/設定）。
     // 正常情況只讀兩份 Blob、不碰資料庫。驗證同上（WALL_TOKEN 或登入）。
-    // site_id 只是路由佔位：看板固定顯示主場站。
+    // site_id 只是路由佔位：看哪個工務所由網址 ?project= 或首頁選的工務所決定（沒選＝第一個）。
     const boardData = /^\/api\/board-data\/\d+$/.exec(p);
     if (boardData && method === "GET") {
       const expected = Netlify.env.get("WALL_TOKEN") || "";
@@ -1074,7 +1181,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
           ? "看板權杖錯誤"
           : "請先登入，或使用看板權杖網址（未設定 WALL_TOKEN 時大螢幕無法免登入）");
       }
-      const data = await buildBoardData();
+      const data = await buildBoardData(viewProject(req, url));
       if (!data.board) return fail(404, "尚未設定主場站，或沒有啟用中的工地");
       // 5 分鐘：看板資料不碰資料庫，回源便宜；快取太長會墊高資料年齡而誤報失更
       const cache = tokenOk ? "public, max-age=300" : "private, max-age=300";
@@ -1644,6 +1751,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
     if (p === "/api/inspections" && method === "GET") {
       const days = parseInt(url.searchParams.get("days") || "30", 10);
       const siteId = url.searchParams.get("site_id");
+      const codes = projectCodes(viewProject(req, url));
       const rows = await db.sql`
         SELECT i.id, i.form_code, i.inspect_date, i.location, i.status, i.pdf_key,
                s.name AS site, i.site_id, i.building, ft.title AS form_title,
@@ -1659,6 +1767,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
         WHERE i.inspect_date >= CURRENT_DATE - ${days}::int
           AND i.status <> 'void'
           AND (${siteId}::int IS NULL OR i.site_id = ${siteId}::int)
+          AND (${codes}::text[] IS NULL OR s.code = ANY(${codes}::text[]))
         ORDER BY i.inspect_date DESC, i.id DESC
         LIMIT 300`;
       return json(rows.map((r: any) => ({
@@ -1679,6 +1788,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
       const formCode = (sp.get("form_code") || "").trim();
       const building = (sp.get("building") || "").trim();
       const siteId = parseInt(sp.get("site_id") || "", 10) || null;
+      const codes = projectCodes(viewProject(req, url));
       // 沒指定狀態時不列作廢的單，要看才選
       const status = ["signing", "submitted", "void"].includes(sp.get("status") || "") ? sp.get("status")! : "";
       const q = (sp.get("q") || "").trim().slice(0, 50);
@@ -1701,6 +1811,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
             AND (i.status = ${status}::text OR (${status}::text = '' AND i.status <> 'void'))
             AND i.inspect_date BETWEEN ${from}::date AND ${to}::date
             AND (${siteId}::int IS NULL OR i.site_id = ${siteId}::int)
+            AND (${codes}::text[] IS NULL OR s.code = ANY(${codes}::text[]))
             AND (${building}::text = '' OR i.building = ${building}::text)
             AND (${formCode}::text = '' OR i.form_code = ${formCode}::text)
             AND (${pat}::text = ''
@@ -1723,6 +1834,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
             AND ${formCode}::text = ''
             AND c.work_date BETWEEN ${from}::date AND ${to}::date
             AND (${siteId}::int IS NULL OR c.site_id = ${siteId}::int)
+            AND (${codes}::text[] IS NULL OR s.code = ANY(${codes}::text[]))
             AND (${building}::text = '' OR c.building = ${building}::text)
             AND (${pat}::text = ''
               OR c.recorder_name ILIKE ${pat}::text OR c.agreement_text ILIKE ${pat}::text
@@ -1753,7 +1865,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
     }
 
     // 多人分次簽核
-    if (p === "/api/sign/pending" && method === "GET") return await pendingSigns();
+    if (p === "/api/sign/pending" && method === "GET") return await pendingSigns(projectCodes(viewProject(req, url)));
     const signMatch = /^\/api\/sign\/(inspection|coordination)\/(\d+)(?:\/(sign|undo|finish|void))?$/.exec(p);
     if (signMatch) {
       return await handleSign(req, me, signMatch[1], parseInt(signMatch[2], 10), signMatch[3] || "", method);
@@ -1777,6 +1889,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
 
     if (p === "/api/coordinations" && method === "GET") {
       const days = parseInt(url.searchParams.get("days") || "30", 10);
+      const codes = projectCodes(viewProject(req, url));
       const rows = await db.sql`
         SELECT c.id, c.work_date, c.status, c.pdf_key, c.site_id, c.building,
                s.name AS site,
@@ -1784,6 +1897,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
                  WHERE a.coordination_id = c.id) AS attendee_count
         FROM coordinations c JOIN sites s ON s.id = c.site_id
         WHERE c.work_date >= CURRENT_DATE - ${days}::int AND c.status <> 'void'
+          AND (${codes}::text[] IS NULL OR s.code = ANY(${codes}::text[]))
         ORDER BY c.work_date DESC, c.id DESC LIMIT 200`;
       return json(rows.map((r: any) => ({
         ...r, work_date: dateOnly(r.work_date),
@@ -1802,7 +1916,9 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
     // 數字與工地看板同一份（DB 快取 Blob，寫入時重算）：首頁開著會定時刷新，
     // 直接查資料庫的話只要有人把首頁開在前景，資料庫就整天不休眠。
     if (p === "/api/findings/summary" && method === "GET") {
-      const { findings_today, open, overdue } = (await dbSections()).stats;
+      const sec = await dbSections();
+      const vp = viewProject(req, url);
+      const { findings_today, open, overdue } = (vp && sec.projects?.[vp]?.stats) || sec.stats;
       return json({ findings_today, open, overdue });
     }
 
@@ -1811,6 +1927,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
       const siteId = url.searchParams.get("site_id");
       const status = url.searchParams.get("status");
       const overdueOnly = url.searchParams.get("overdue") === "true";
+      const codes = projectCodes(viewProject(req, url));
       // 未結案（改善中＋待複驗）與逾期都在 LIMIT 之前篩：先取 500 筆再篩，
       // 舊的未結案會被截掉；匯出也走同一段，清單與 PDF 才是同一批。
       // 逾期條件與 shapeFinding／findingStats 一致——改一邊要一起改
@@ -1823,6 +1940,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
         LEFT JOIN vendors v ON v.id = f.vendor_id
         WHERE f.found_at >= NOW() - (${days}::int * INTERVAL '1 day')
           AND (${siteId}::int IS NULL OR f.site_id = ${siteId}::int)
+          AND (${codes}::text[] IS NULL OR s.code = ANY(${codes}::text[]))
           AND (${exact}::text IS NULL OR f.status = ${exact})
           AND (NOT ${unclosed}::boolean OR f.status IN ('open', 'fixed'))
           AND (NOT ${overdueOnly}::boolean OR (
@@ -2657,7 +2775,8 @@ async function handleEdit(
   return json({ ok: true, revision: rev, sign_url: `/static/sign.html?kind=${kind}&id=${id}` });
 }
 
-async function pendingSigns(): Promise<Response> {
+/** 待簽核清單；codes＝只列這個工務所的工地（null＝全部）。 */
+async function pendingSigns(codes: string[] | null = null): Promise<Response> {
   const rows = await db.sql`
     SELECT * FROM (
       SELECT 'inspection' AS kind, i.id, i.inspect_date AS d, i.building, s.name AS site, ft.title,
@@ -2666,12 +2785,14 @@ async function pendingSigns(): Promise<Response> {
       FROM inspections i JOIN sites s ON s.id = i.site_id
       JOIN form_templates ft ON ft.form_code = i.form_code
       WHERE i.status = 'signing'
+        AND (${codes}::text[] IS NULL OR s.code = ANY(${codes}::text[]))
       UNION ALL
       SELECT 'coordination', c.id, c.work_date, c.building, s.name, '每日協議巡視處理紀錄表',
              c.recorder_name, c.sign_slots, c.created_at,
              (SELECT COUNT(*)::int FROM signatures g WHERE g.doc_key = 'coordination:' || c.id)
       FROM coordinations c JOIN sites s ON s.id = c.site_id
       WHERE c.status = 'signing'
+        AND (${codes}::text[] IS NULL OR s.code = ANY(${codes}::text[]))
     ) x ORDER BY created_at DESC LIMIT 100`;
   return json(rows.map((r: any) => ({
     kind: r.kind, id: r.id, date: dateOnly(r.d), building: r.building, site: r.site, title: r.title,

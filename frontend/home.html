@@ -19,6 +19,19 @@
   .proj-switch button[aria-pressed="true"] { background:var(--slate-800, #243447); color:#fff; }
   .proj-switch button:focus-visible { outline:2px solid var(--slate-800, #243447); outline-offset:-3px; }
   .proj-switch button { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  /* 登入後還沒選過工務所：先選再進首頁 */
+  .proj-ask { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center;
+              background:rgba(17, 24, 39, .45); padding:var(--sp-4); }
+  .proj-ask-card { background:var(--bg-surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm);
+                   padding:var(--sp-5); width:min(420px, 100%); box-sizing:border-box; }
+  .proj-ask-card h2 { margin:0 0 var(--sp-2); }
+  .proj-ask-list { display:grid; gap:var(--sp-2); margin-top:var(--sp-4); }
+  .proj-ask-list button { padding:14px 16px; font-size:var(--fs-lg, 1.1rem); font-weight:700; text-align:left; cursor:pointer;
+                          background:var(--bg-surface); color:var(--text-primary); border:1px solid var(--border-strong);
+                          border-radius:var(--radius-sm); }
+  .proj-ask-list button:hover { background:var(--bg-sunken); }
+  .proj-ask-list button:focus-visible { outline:2px solid var(--slate-800, #243447); outline-offset:2px; }
+  .proj-ask-list button:last-child { font-weight:600; color:var(--text-secondary); }
   @media (max-width:520px) {
     .proj-switch { display:flex; width:100%; }
     .proj-switch button { flex:1 1 0; padding:6px 8px; }
@@ -280,11 +293,16 @@ async function loadFeed(brand) {
   // 入口只在跑得起的那一側顯示：工地看板與監視器只在地端（雲端開了只會 404）；
   // 出工資料庫只有雲端有 /api/worklog/*
   const brand = brand0 || {};
-  // 管理員可切換工務所：還沒選過就先看第一個，不把兩個工務所混在一起
+  // 雲端的品牌設定不帶工地名稱：從工地清單補上（讀取快取，不必叫醒資料庫）
+  if (brand.wallboard && (brand.projects || []).length > 1 && !canSwitchProject(brand)) {
+    try { nameProjects(brand, await API.get('/api/sites')); } catch (e) { /* 補不到就不顯示切換 */ }
+  }
+  // 可切換工務所（地端是管理員；雲端每個人都可以，雲端沒有依工地的權限）：
+  // 還沒選過就先請他選，不把兩個工務所混在一起
   if (canSwitchProject(brand)) {
     const ps = brand.projects;
     const opts = [...ps.map(p => ({ code: p.primary, name: p.name || p.primary })), { code: 'ALL', name: '全部' }];
-    if (!opts.some(o => o.code === viewProject())) setViewProject(ps[0].primary);
+    if (!opts.some(o => o.code === viewProject())) await askProject(opts);
     const cur = viewProject();
     const box = document.getElementById('projSwitch');
     box.innerHTML = opts.map(o =>

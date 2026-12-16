@@ -43,12 +43,59 @@ function canSwitchProject(brand) {
   return ps.length > 1 && ps.every(p => p.name);
 }
 
+/** 工務所補上名稱：雲端的品牌設定不帶工地名稱（不需登入、由 CDN 公開快取），
+    登入後用 /api/sites 的工地名補——名稱取各工務所主場站的工地名。 */
+function nameProjects(brand, sites) {
+  const names = {};
+  for (const p of (brand && brand.projects) || []) {
+    if (!p.name) {
+      const s = (sites || []).find(x => x.code === p.primary);
+      if (s) p.name = s.name;
+    }
+    if (p.name) names[p.primary] = p.name;
+  }
+  // 記在瀏覽器：其他頁的版頭標示目前看的工務所要用名稱，不必每頁再抓一次工地清單
+  try { localStorage.setItem('pref:projectNames', JSON.stringify(names)); } catch (e) { /* 無痕模式 */ }
+  return brand;
+}
+
+function projectNameCache() {
+  try { return JSON.parse(localStorage.getItem('pref:projectNames') || '{}') || {}; } catch (e) { return {}; }
+}
+
+/** 還沒選過工務所時先請使用者選（登入後的第一個畫面，2026-12-16 使用者要求登入後先選要看哪個工務所）。
+    opts＝[{code, name}]；選了存進 cookie，回傳選的代碼。 */
+function askProject(opts) {
+  return new Promise(resolve => {
+    const box = document.createElement('div');
+    box.className = 'proj-ask';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', 'projAskTitle');
+    box.innerHTML = `<div class="proj-ask-card"><h2 id="projAskTitle">要看哪個工務所？</h2>
+      <p class="muted">之後在首頁「今日作業」旁邊可以隨時切換。</p>
+      <div class="proj-ask-list">${opts.map(o =>
+        `<button type="button" data-code="${esc(o.code)}">${esc(o.name)}</button>`).join('')}</div></div>`;
+    box.addEventListener('click', e => {
+      const b = e.target.closest('button[data-code]');
+      if (!b) return;
+      setViewProject(b.dataset.code);
+      box.remove();
+      resolve(b.dataset.code);
+    });
+    document.body.appendChild(box);
+    box.querySelector('button').focus();
+  });
+}
+
 /** 目前看的工務所名稱：「全部」或工務所名稱；不能切換時回空字串。 */
 function viewProjectName(brand) {
-  if (!canSwitchProject(brand)) return '';
+  const ps = (brand && brand.projects) || [];
+  const names = projectNameCache();      // 雲端：首頁補到的名稱
+  if (ps.length < 2 || !ps.every(p => p.name || names[p.primary])) return '';
   const cur = viewProject();
-  const p = brand.projects.find(x => x.primary === cur);
-  return p ? (p.name || p.primary) : '全部';
+  const p = ps.find(x => x.primary === cur);
+  return p ? (p.name || names[p.primary] || p.primary) : '全部';
 }
 
 // ---------------------------------------------------------------------------
@@ -392,7 +439,11 @@ function siteOptions(sites, selectedId = null, allLabel = null) {
  * 代碼對不上時退回整份清單——寧可多列，不能讓現場選不到工地而無法填報。
  */
 function fillableSites(sites, brand) {
-  const codes = new Set(projectPrimaries(brand));
+  let list = projectPrimaries(brand);
+  // 首頁選了工務所：只列那個工務所的主場站（選「全部」或沒選＝每個工務所都列）
+  const cur = viewProject();
+  if (cur && list.includes(cur)) list = [cur];
+  const codes = new Set(list);
   const primary = sites.filter(s => codes.has(s.code));
   return primary.length ? primary : sites;
 }
