@@ -352,7 +352,9 @@ function setupBrandLogo(brand) {
   const text = document.getElementById('orgShort');
   text.textContent = brand.org_short || '';
   const imgs = [...box.querySelectorAll('img')];
-  imgs.forEach(img => img.setAttribute('alt', ''));
+  // 標誌圖只有地端提供（brand.logo）；雲端每個 /api 請求都算函式額度，不去要必定 404 的圖
+  if (!brand.logo) { box.hidden = true; return; }
+  imgs.forEach(img => { img.setAttribute('alt', ''); img.src = img.dataset.src; });
   let ok = 0;
   const done = () => {
     if (++ok === imgs.length) {

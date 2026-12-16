@@ -49,6 +49,48 @@ function envPairs(name: string): Record<string, string> {
   return out;
 }
 
+// 工務所清單（與地端 backend/onprem/app/projects.py 的 groups() 同一套規則與設定鍵）：
+// 第一個工務所＝PRIMARY_SITE_CODE＋BUILDING_LABELS（舊設定，照舊）；其餘來自 PROJECTS，
+// JSON：{"主場站代碼": {"工地代碼": "棟別或空字串", …}} 或 {"主場站代碼": ["工地代碼", …]}。
+// 前端（common.js 的 fillableSites／buildingList）據此在填報選單列出每個工務所的主場站，
+// 棟別依工務所切換；不分棟的工務所棟別留空。不送名稱：雲端不做首頁的工務所切換。
+type Project = { primary: string; sites: Record<string, string> };
+function cloudProjects(): Project[] {
+  const CODE = /^[A-Za-z0-9_-]{1,32}$/;
+  const out: Project[] = [];
+  const taken = new Set<string>();
+  const add = (primary: string, sites: Record<string, string>) => {
+    const own = Object.fromEntries(Object.entries(sites).filter(([c]) => !taken.has(c)));
+    if (taken.has(primary)) primary = "";   // 主場站已屬於前一個工務所：改用自己的第一個工地
+    const ordered = primary ? { [primary]: own[primary] ?? "", ...own } : own;
+    const codes = Object.keys(ordered);
+    if (!codes.length) return;
+    codes.forEach((c) => taken.add(c));
+    out.push({ primary: primary || codes[0], sites: ordered });
+  };
+  const primary = (Netlify.env.get("PRIMARY_SITE_CODE") || "").trim();
+  const legacy = envPairs("BUILDING_LABELS");
+  if (primary || Object.keys(legacy).length) add(primary, legacy);
+  let obj: unknown = {};
+  try { obj = JSON.parse(Netlify.env.get("PROJECTS") || "{}"); } catch { obj = {}; }
+  if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      const p = k.trim();
+      if (!CODE.test(p)) continue;
+      const raw: Record<string, unknown> = Array.isArray(v)
+        ? Object.fromEntries(v.map((c) => [String(c).trim(), ""]))
+        : (v && typeof v === "object" ? v as Record<string, unknown> : {});
+      const clean: Record<string, string> = {};
+      for (const [c, l] of Object.entries(raw)) {
+        const code = String(c).trim();
+        if (CODE.test(code)) clean[code] = String(l ?? "").trim().slice(0, 32);
+      }
+      add(p, clean);
+    }
+  }
+  return out;
+}
+
 const BRANDING = {
   system_name: Netlify.env.get("SYSTEM_NAME") || "職安填報系統",
   war_room_name: Netlify.env.get("WAR_ROOM_NAME") || "職安戰情室",
@@ -63,6 +105,7 @@ const BRANDING = {
   // 棟別選項，來自 BUILDING_LABELS（code:標籤,…）的標籤值、依序去重。
   // 未設定時前端退回預設清單（frontend/common.js 的 BUILDINGS）。
   buildings: [...new Set(Object.values(envPairs("BUILDING_LABELS")))],
+  projects: cloudProjects(),
   // 雲端的戰情室是「唯讀看板」：顯示地端每 5 分鐘推上來的快照，
   // 不查資料庫、不接監視器（監視畫面用串流的方式放雲端會在兩週內
   // 燒光免費額度，算式見 docs/地端戰情室.md）。首頁入口因此打開。

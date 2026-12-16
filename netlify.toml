@@ -14,6 +14,9 @@
 #   BRAND_NAME        公司全名（不寫進版控）
 #   BRAND_SHORT_NAME  公司簡稱
 #   INGEST_TOKENS     設備廠商推送權杖，格式 vendor-a:xxx,vendor-b:yyy
+#   PROJECTS          其他工務所（第一個仍是 PRIMARY_SITE_CODE＋BUILDING_LABELS），與地端同格式，
+#                     例：{"BD10":{}}＝主場站 BD10、不分棟。設了填報選單才列得出那個工務所
+#                     （工地也要在系統管理設為啟用）
 #   PUBLIC_DASHBOARD  預設 false。設為 true 會讓任何拿到網址的人都看得到
 #                     全公司缺失資料，僅限公司內網的戰情室大螢幕使用。
 

@@ -35,8 +35,7 @@ ROOT_INDEX = """<!doctype html>
 # 已刪除頁面的舊網址轉到現行頁（工地電腦的書籤、開機首頁不能變成 404）。
 # Netlify 轉址會原樣帶上查詢參數（含看板的 ?k=）。與地端 main.py 的 RETIRED_PAGES 一致。
 REDIRECTS = ("/  /static/index.html  302\n"
-             "/static/dashboard-detail.html  /static/dashboard.html  301\n"
-             "/static/cctv-live.html  /static/cctv-grid.html  301\n")
+             "/static/dashboard-detail.html  /static/dashboard.html  301\n")
 
 # 不上雲端的頁面。
 #
@@ -47,7 +46,10 @@ REDIRECTS = ("/  /static/index.html  302\n"
 #     其餘併入工地看板）
 # fonts/：內網看板自帶的中文字型（5 MB）。雲端不帶，免得每次部署與每位訪客都多傳一份；
 # 雲端看板照字型清單退回電腦內建字型
-CLOUD_EXCLUDE = ("fonts",)
+# 監視器三頁、工地串接狀態頁：只有地端有後端（監視器、設備串接都在公司內網），
+# 放上雲端只是打得開、內容全部 404 的空殼。入口本來就依 branding 開關隱藏，這裡連頁面都不放。
+CLOUD_EXCLUDE = ("fonts", "cctv-grid.html", "cctv-hazards.html", "cctv-library.html",
+                 "site-integrations.html")
 
 # HTML 參照的 CSS／JS 網址帶內容雜湊，這些檔案就能長期快取：內容沒變不用回伺服器
 # 確認，改了網址也跟著變。HTML 本身每次都確認，部署後才拿得到新網址。

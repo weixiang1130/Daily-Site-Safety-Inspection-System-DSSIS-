@@ -114,7 +114,7 @@
       <div class="proj-switch" id="projSwitch" role="group" aria-label="看哪個工務所" hidden></div>
       <span class="today"><span id="today"></span>　<span id="homeStamp"></span></span>
     </div>
-    <p class="lede">填報自主檢查與協議巡視；缺失、監視器初判與現場狀況都從這裡進入。</p>
+    <p class="lede" id="homeLede">填報自主檢查與協議巡視；缺失、監視器初判與現場狀況都從這裡進入。</p>
   </div>
 
   <div class="home-top">
@@ -157,9 +157,9 @@
     <div class="card group hidden" id="monGroup">
       <span class="chapter">02</span>
       <h2>現場監控</h2>
-      <p class="desc">環境、出工、危害與監視器判讀警示集中在工地看板。</p>
+      <p class="desc" id="monDesc">環境、出工、危害與監視器判讀警示集中在工地看板。</p>
       <div class="entries">
-        <a class="entry hidden" id="warRoomLink" href="/static/dashboard.html"><span><b>工地看板</b><small>戰情室大螢幕：環境、出工、危害、監視器警示</small></span><span class="go">›</span></a>
+        <a class="entry hidden" id="warRoomLink" href="/static/dashboard.html"><span><b>工地看板</b><small id="warRoomSub">戰情室大螢幕：環境、出工、危害、監視器警示</small></span><span class="go">›</span></a>
         <a class="entry hidden" id="cctvGridLink" href="/static/cctv-grid.html"><span><b>監視器即時六格</b><small>六個畫面即時取像，疊上最近一次危害判讀</small></span><span class="go">›</span></a>
         <a class="entry hidden" id="cctvLink" href="/static/cctv-hazards.html"><span><b>監視器判讀結果</b><small>判讀結果、危害標示與查核單</small></span><span class="go">›</span></a>
         <a class="entry hidden" id="cctvLibLink" href="/static/cctv-library.html"><span><b>監視器危害資料庫</b><small>累積的判讀依位置整理：各類幾處、看到幾次、查核結果，可匯出</small></span><span class="go">›</span></a>
@@ -313,6 +313,12 @@ async function loadFeed(brand) {
   show('integLink', me.role === 'admin' && brand.site_integrations === true);
   show('adminGroup', brand.war_room || (brand.worklog_db && ['admin', 'manager', 'safety'].includes(me.role))
                      || adminOk);
+  // 沒有監視器的一側（雲端、或地端沒設隨機截圖）不提監視器
+  if (!brand.cctv_hazards) {
+    document.getElementById('homeLede').textContent = '填報自主檢查與協議巡視；缺失與現場狀況都從這裡進入。';
+    document.getElementById('monDesc').textContent = '環境、出工與危害集中在工地看板。';
+    document.getElementById('warRoomSub').textContent = '戰情室大螢幕：環境、出工、危害';
+  }
   // 現場監控那組不顯示時，章節編號往前補
   if (!(brand.war_room || brand.cctv_hazards)) {
     document.getElementById('findChapter').textContent = '02';
