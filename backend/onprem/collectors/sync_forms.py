@@ -319,7 +319,7 @@ def sync_once(full: bool = False) -> tuple:
                 obj.dispositions = _cut(row.get("dispositions"), 64)
                 obj.fix_note = row.get("fix_note")
                 obj.review_note = row.get("review_note")
-                obj.penalty = row.get("penalty")
+                obj.penalty = _money(row.get("penalty"))
                 obj.inspection_id = insp_ids.get(row.get("inspection_id"))
                 obj.coordination_id = coord_ids.get(row.get("coordination_id"))
 
@@ -360,6 +360,20 @@ def sync_once(full: bool = False) -> tuple:
 
 def worklog_enabled() -> bool:
     return (env("SYNC_WORKLOG", "") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _money(v):
+    """雲端的金額是字串（"5000.00"）。要轉成 Decimal 再寫：同一批有的有值、有的是空值時，
+    SQL Server 把字串轉 numeric 會溢位（8115），整輪同步失敗——2026-11-19 起每輪都卡在這裡。
+    看不懂或超出欄位範圍（numeric(12,2)）的當作沒有。"""
+    from decimal import Decimal, InvalidOperation
+    if v in (None, ""):
+        return None
+    try:
+        x = Decimal(str(v)).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        return None
+    return x if abs(x) < Decimal("1e10") else None
 
 
 def _cut(v, n: int) -> Optional[str]:
