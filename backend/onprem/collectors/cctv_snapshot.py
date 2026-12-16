@@ -46,7 +46,7 @@ import sys
 from datetime import date, datetime, time as dtime, timedelta
 from typing import List, Optional, Tuple
 
-from app.cctv import fetch_jpeg, snap_site_code as site_code, snap_sources as sources
+from app.cctv import fetch_jpeg, snap_site_code as site_code, snap_site_codes, snap_sources as sources
 from app.db import UPLOAD_DIR, CctvSnapshot, SessionLocal, init_db
 from collectors.config import env, load_env, log
 
@@ -84,8 +84,8 @@ def weekdays() -> set:
 # ---------------------------------------------------------------------------
 # 當天時點
 # ---------------------------------------------------------------------------
-def plan(day: date) -> List[datetime]:
-    """當天的截圖時點（分層隨機）。非拍攝日回空清單。"""
+def plan(day: date, site: Optional[str] = None) -> List[datetime]:
+    """當天的截圖時點（分層隨機）。非拍攝日回空清單。各工地的時點各自隨機（種子含工地代碼）。"""
     if day.isoweekday() not in weekdays():
         return []
     n = int(env("CCTV_SNAP_PER_DAY") or 6)
@@ -106,7 +106,7 @@ def plan(day: date) -> List[datetime]:
     if not timeline or n <= 0:
         return []
 
-    seed = hashlib.sha256(f"{day.isoformat()}|{site_code()}|{env('SECRET_KEY')}".encode()).hexdigest()
+    seed = hashlib.sha256(f"{day.isoformat()}|{site or site_code()}|{env('SECRET_KEY')}".encode()).hexdigest()
     rng = random.Random(seed)
     seg = len(timeline) / n
     out = []
@@ -125,7 +125,7 @@ def in_window(now: datetime) -> bool:
     return start <= t < end and not (b1 <= t < b2)
 
 
-def due_slot(now: datetime) -> Optional[int]:
+def due_slot(now: datetime, site: Optional[str] = None) -> Optional[int]:
     """現在應該拍的時點編號（到期、在寬限內、還沒拍過）。沒有則回 None。
 
     補拍只在上班時段內：筆電睡過頭、醒來已是午休或下班後，就放棄這個時點。午休拍到的
@@ -135,10 +135,11 @@ def due_slot(now: datetime) -> Optional[int]:
     if not in_window(now):
         return None
     grace = timedelta(minutes=int(env("CCTV_SNAP_GRACE_MIN") or 40))
-    slots = plan(now.date())
+    site = site or site_code()
+    slots = plan(now.date(), site)
     with SessionLocal() as s:
         done = {r[0] for r in s.query(CctvSnapshot.slot).filter(
-            CctvSnapshot.site_code == site_code(),
+            CctvSnapshot.site_code == site,
             CctvSnapshot.taken_at >= datetime.combine(now.date(), dtime.min),
             CctvSnapshot.taken_at < datetime.combine(now.date() + timedelta(days=1), dtime.min),
         ).distinct()}
@@ -158,13 +159,14 @@ def due_slot(now: datetime) -> Optional[int]:
 # ---------------------------------------------------------------------------
 # 截圖
 # ---------------------------------------------------------------------------
-def capture(slot: int, now: Optional[datetime] = None) -> str:
-    srcs = sources()
+def capture(slot: int, now: Optional[datetime] = None, site: Optional[str] = None) -> str:
+    """拍一輪。site＝只拍這個工地的 NVR（各工務所時點不同）；None＝全部（手動 --now）。"""
+    srcs = sources(site)
     if not srcs:
         raise RuntimeError("CCTV_SNAP_SOURCES 未設定")
-    site = site_code()
     ok, fail = 0, []
     for src in srcs:
+        site = src["site"]
         for ch in src["channels"]:
             cam = f"{src['name']}-{ch}"
             taken = now or datetime.now()
@@ -203,20 +205,20 @@ def capture(slot: int, now: Optional[datetime] = None) -> str:
                 fail.append(f"{cam}：寫入失敗 {type(e).__name__} {str(e)[:80]}")
                 continue
             ok += 1
-    msg = f"監視器截圖 時點{slot}：成功 {ok} 張"
+    msg = f"監視器截圖{'（' + site + '）' if site and len(snap_site_codes()) > 1 else ''} 時點{slot}：成功 {ok} 張"
     if fail:
         msg += f"，失敗 {len(fail)} 張（" + "；".join(fail) + "）"
     return msg
 
 
-def purge_old(today: date) -> Optional[str]:
+def purge_old(today: date, site: Optional[str] = None) -> Optional[str]:
     """刪除超過保留天數的截圖檔（資料庫紀錄保留，判讀結果仍可查）。"""
     keep = int(env("CCTV_SNAP_KEEP_DAYS") or 0)
     if keep <= 0:
         return None
     # 截圖是初判與查核（含排除）的唯一證據，設得再短也至少保留三年
     keep = max(keep, MIN_KEEP_DAYS)
-    root = os.path.join(UPLOAD_DIR, SNAP_SUBDIR, site_code())
+    root = os.path.join(UPLOAD_DIR, SNAP_SUBDIR, site or site_code())
     if not os.path.isdir(root):
         return None
     cutoff = today - timedelta(days=keep)
@@ -234,12 +236,19 @@ def purge_old(today: date) -> Optional[str]:
 
 def run_once(now: Optional[datetime] = None) -> Optional[str]:
     now = now or datetime.now()
-    slot = due_slot(now)
-    if slot is None:
-        return None                                     # 沒到期：安靜結束，不寫日誌
-    msg = capture(slot)
-    extra = purge_old(now.date())
-    return f"{msg}；{extra}" if extra else msg
+    out = []
+    for site in snap_site_codes() or [site_code()]:
+        try:
+            slot = due_slot(now, site)
+            if slot is None:
+                continue                                # 沒到期：安靜略過，不寫日誌
+            msg = capture(slot, site=site)
+            extra = purge_old(now.date(), site)
+            out.append(f"{msg}；{extra}" if extra else msg)
+        except Exception as e:                          # noqa: BLE001
+            # 一個工地的 NVR 掛了不影響其他工地
+            out.append(f"監視器截圖（{site}）失敗：{e}")
+    return "\n".join(out) or None
 
 
 def main() -> None:

@@ -363,7 +363,9 @@ document.getElementById('rejSend').onclick = async () => {
 // ---------------------------------------------------------------------------
 // 監視器初判・待查核（只有地端、設定了隨機截圖才有：branding.cctv_hazards）
 // ---------------------------------------------------------------------------
-let CC = new Map(), ccId = null, CAN_DISMISS = false, VENDORS_LOADED = false;
+let CC = new Map(), ccId = null, CAN_DISMISS = false, DISMISS_SITES = null, VENDORS_LOADED = false;
+// 排除權限依項目所在的監視器工地（每個工務所各自一組監視器）；舊版後端沒給工地清單就看整體
+const canDismiss = x => (DISMISS_SITES && x && x.site_code) ? DISMISS_SITES.includes(x.site_code) : CAN_DISMISS;
 let CV_ITEM = null;            // 放大檢視中的項目（可能不在待查核清單：從監視器頁連過來的）
 const thumb = (x, w) => `/api/cctv-hazards/annotated/${x.snapshot_id}?f=${x.id}&w=${w}`;
 const when = x => (x.taken_date && x.taken_date !== today() ? x.taken_date.slice(5) + ' ' : '') + x.taken_at;
@@ -380,6 +382,7 @@ async function loadCctv() {
     return;
   }
   CAN_DISMISS = !!d.can_dismiss;
+  DISMISS_SITES = Array.isArray(d.can_dismiss_sites) ? d.can_dismiss_sites : null;
   document.getElementById('ccCard').classList.remove('hidden');
   renderCcList(d.pending);
   document.getElementById('ccSuppressed').textContent = d.suppressed
@@ -411,7 +414,7 @@ function renderCcList(pending) {
         ${x.suggestion ? `<p class="muted">建議：${esc(x.suggestion)}</p>` : ''}
         <div class="cc-btns">
           <button type="button" onclick="openCc(${x.id})">確認屬實・開立缺失</button>
-          ${CAN_DISMISS ? `<button class="ghost" type="button" onclick="openCx(${x.id})">排除</button>` : ''}
+          ${canDismiss(x) ? `<button class="ghost" type="button" onclick="openCx(${x.id})">排除</button>` : ''}
           <a href="/api/cctv-hazards/finding/${x.id}/report.pdf" target="_blank" rel="noopener"><button class="ghost" type="button">查核單</button></a>
         </div>
       </div>
@@ -448,7 +451,7 @@ function openCv(idOrItem) {
   document.getElementById('cvReport').href = `/api/cctv-hazards/finding/${x.id}/report.pdf`;
   const done = x.check;
   document.getElementById('cvConfirm').classList.toggle('hidden', !!done);
-  document.getElementById('cvDismiss').classList.toggle('hidden', !!done || !CAN_DISMISS);
+  document.getElementById('cvDismiss').classList.toggle('hidden', !!done || !canDismiss(x));
   document.getElementById('cvInfo').innerHTML = `
     <h2><span class="cc-sev s${x.severity}">${esc(x.severity_label)}</span>${esc(x.category)}</h2>
     <p class="muted">${esc(when(x))}・${esc(x.label || x.camera)}（${esc(x.camera)}）・標號 ${x.no}${x.total > 1 ? `／共 ${x.total} 項` : ''}

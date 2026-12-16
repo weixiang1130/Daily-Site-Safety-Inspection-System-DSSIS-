@@ -9,10 +9,11 @@
 
 1. 取清單：`python ../tools/cctv_review.py pending --date <今天 YYYY-MM-DD>`
    （設 `PYTHONIOENCODING=utf-8`）。輸出 JSON 含：
-   - `pending`：待判讀截圖（`snapshot_id`、`camera`、`taken_at`、`work_date`、`image_path`）。
-     會包含前幾天沒判讀到的圖（app 沒開時漏掉的），照樣判讀。
-   - `work_context`：依日期分的 LINE 出工回報（棟別｜廠商｜人數｜工種｜施作），
-     判讀某張圖時看它 `work_date` 那一天的
+   - `pending`：待判讀截圖（`snapshot_id`、`camera`、`site_code`、`taken_at`、`work_date`、
+     `context_key`、`image_path`）。會包含前幾天沒判讀到的圖（app 沒開時漏掉的），照樣判讀。
+   - `work_context`：依工地與日期分的 LINE 出工回報（棟別｜廠商｜人數｜工種｜施作），
+     判讀某張圖時看 `work_context[該張的 context_key]`——那張圖所在工地、那一天的出工；
+     不同工地（工務所）的出工不能拿來對照
    - `categories`／`category_guide`：可用的危害類別與各類別的法定應辦事項
    清單是空的就跳到第 5 步。
 2. 逐張用 Read 看 `image_path` 的圖（連資訊處主機時是工具下載到暫存資料夾的副本，照樣看）。可疑但太小的地方，用 Python（PIL）

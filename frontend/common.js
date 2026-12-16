@@ -20,6 +20,89 @@ async function loadBranding() {
   return brandingLoad;
 }
 
+// ---------------------------------------------------------------------------
+// 管理員「現在看哪個工務所」（2026-12-16：長官在首頁切換）
+// 存在 cookie，頁面、圖片、PDF、CSV 下載都會自動帶給後端（auth.current_user 讀）；
+// 值＝工務所主場站代碼，ALL＝全部。只對管理員有效，其他人本來就只看得到自己的工務所。
+// ---------------------------------------------------------------------------
+const VIEW_PROJECT_COOKIE = 'sops_project';
+
+function viewProject() {
+  const m = document.cookie.match(/(?:^|;\s*)sops_project=([^;]*)/);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+function setViewProject(code) {
+  document.cookie = `${VIEW_PROJECT_COOKIE}=${encodeURIComponent(code)}; path=/; max-age=31536000; SameSite=Lax`;
+}
+
+/** 可以切換工務所嗎：品牌設定列出兩個以上工務所（管理員才會拿到全部）。
+    工務所要帶 name：舊版後端不帶、也不認這個 cookie，前端先更新時不顯示一個按了沒作用的切換。 */
+function canSwitchProject(brand) {
+  const ps = (brand && brand.projects) || [];
+  return ps.length > 1 && ps.every(p => p.name);
+}
+
+/** 目前看的工務所名稱：「全部」或工務所名稱；不能切換時回空字串。 */
+function viewProjectName(brand) {
+  if (!canSwitchProject(brand)) return '';
+  const cur = viewProject();
+  const p = brand.projects.find(x => x.primary === cur);
+  return p ? (p.name || p.primary) : '全部';
+}
+
+// ---------------------------------------------------------------------------
+// 監視器頁的工地（2026-12-16 起每個工務所各有自己的監視器）
+// 網址 ?site=<工地代碼> 決定看哪個工地；沒帶＝後端取這個人看得到的第一個。
+// ---------------------------------------------------------------------------
+function cctvSite() { return new URLSearchParams(location.search).get('site') || ''; }
+
+/** 監視器 API 網址帶上目前的工地。 */
+function withCctvSite(url) {
+  const s = cctvSite();
+  return s ? url + (url.includes('?') ? '&' : '?') + 'site=' + encodeURIComponent(s) : url;
+}
+
+/** 看得到兩個以上監視器工地時，在 anchor 後面放工地切換（換工地＝帶 ?site= 重新載入），
+    頁面之間的監視器連結也帶著同一個工地。只看得到一個就什麼都不加。 */
+async function cctvSiteSwitch(anchor) {
+  const brand = (await loadBranding()) || {};
+  const list = brand.cctv_sites || [];
+  const cur = cctvSite() || list[0] || '';
+  if (cur) {
+    for (const a of document.querySelectorAll('a[href^="/static/cctv-"]')) {
+      const u = new URL(a.getAttribute('href'), location.origin);
+      u.searchParams.set('site', cur);
+      a.setAttribute('href', u.pathname + u.search);
+    }
+  }
+  if (list.length < 2 || !anchor) return;
+  const names = {};
+  // 不用 API.get：它遇到 401 會把頁面導去登入，免登入的牆面看不到工地名稱時只顯示代碼就好
+  try {
+    const r = await fetch('/api/sites', { credentials: 'same-origin' });
+    if (r.ok) for (const s of await r.json()) names[s.code] = s.name;
+  } catch (_) { /* 只顯示代碼 */ }
+  const lab = document.createElement('label');
+  lab.className = 'meta';
+  lab.textContent = '工地 ';
+  const sel = document.createElement('select');
+  sel.id = 'cctvSite';
+  for (const c of list) {
+    const o = document.createElement('option');
+    o.value = c; o.textContent = names[c] || c; o.selected = c === cur;
+    sel.appendChild(o);
+  }
+  sel.addEventListener('change', () => {
+    const u = new URL(location.href);
+    u.searchParams.set('site', sel.value);
+    u.searchParams.delete('snap');
+    location.href = u.toString();
+  });
+  lab.appendChild(sel);
+  anchor.insertAdjacentElement('afterend', lab);
+}
+
 /** 在 #brand 容器渲染版頭品牌標記。 */
 async function renderBrand(subtitleKey = 'system_name') {
   // 取不到就當作沒有設定：版頭少幾個字沒關係，整頁因為讀不到品牌而
@@ -37,6 +120,12 @@ async function renderBrand(subtitleKey = 'system_name') {
   el.innerHTML = `<a class="home" href="/static/home.html" title="回首頁">${logo}
     ${logo ? '<span class="sep" aria-hidden="true"></span>' : ''}
     <span class="name">${esc(b[subtitleKey] || '')}</span></a>`;
+  // 管理員：標出目前看的工務所，點了回首頁切換（首頁本身有切換鈕，不重複標）
+  const vp = viewProjectName(b);
+  if (vp && !location.pathname.endsWith('/home.html')) {
+    el.insertAdjacentHTML('beforeend',
+      `<a class="proj-chip" href="/static/home.html" title="目前看的工務所；回首頁切換">${esc(vp)}</a>`);
+  }
   // 圖讀不到（檔案被移走）就退回文字，不留破圖
   el.querySelectorAll('.logo img').forEach(img => img.addEventListener('error', () => {
     const box = img.closest('.logo');
@@ -303,9 +392,18 @@ function siteOptions(sites, selectedId = null, allLabel = null) {
  * 代碼對不上時退回整份清單——寧可多列，不能讓現場選不到工地而無法填報。
  */
 function fillableSites(sites, brand) {
-  const code = String((brand && brand.primary_site_code) || '').trim();
-  const primary = sites.filter(s => s.code === code);
+  const codes = new Set(projectPrimaries(brand));
+  const primary = sites.filter(s => codes.has(s.code));
   return primary.length ? primary : sites;
+}
+
+/** 各工務所的主場站代碼（branding.projects；舊版後端只有 primary_site_code）。
+    2026-12-16 起可有多個工務所，填報選單每個工務所列它的主場站。 */
+function projectPrimaries(brand) {
+  const out = ((brand && brand.projects) || []).map(p => p.primary);
+  const c = String((brand && brand.primary_site_code) || '').trim();
+  if (c && !out.includes(c)) out.unshift(c);
+  return out;
 }
 
 // 棟別的預設選項。正式的清單由部署設定 BUILDING_LABELS 經
@@ -313,8 +411,15 @@ function fillableSites(sites, brand) {
 // 沒有設定時的退路，讓開發與示範環境不用配置也能填。
 const BUILDINGS = ['辦公棟', '住宅棟'];
 
-/** 棟別選項清單：branding 有給就用它（單一來源），否則退回預設。 */
-function buildingList(brand) {
+/** 棟別選項清單：branding 有給就用它（單一來源），否則退回預設。
+    siteCode＝選的工地：有設工務所時用它那個工務所的棟別；不分棟的工務所回空清單。 */
+function buildingList(brand, siteCode) {
+  const ps = (brand && brand.projects) || [];
+  if (siteCode && ps.length) {
+    const g = ps.find(p => Object.prototype.hasOwnProperty.call(p.sites || {}, siteCode));
+    // 第一個工務所（舊的三個設定鍵）照舊：沒設 BUILDING_LABELS 時退回預設清單
+    if (g && g !== ps[0]) return [...new Set(Object.values(g.sites).filter(Boolean))];
+  }
   const fromBrand = (brand && Array.isArray(brand.buildings))
     ? brand.buildings.filter(Boolean) : [];
   return fromBrand.length ? fromBrand : BUILDINGS;
@@ -341,7 +446,33 @@ function recallBuilding(list) {
 }
 
 function rememberBuilding(value) {
+  if (!value) return;                     // 不分棟的工地不要蓋掉分棟工地記住的棟別
   try { localStorage.setItem('lastBuilding', value); } catch (e) { /* 同上 */ }
+}
+
+/**
+ * 依選的工地重建棟別選單（填報、協調會共用）。不分棟的工務所把棟別欄整格藏起來、值為空；
+ * 分棟的保留目前選的（還在清單裡的話），否則用上次記住的。回傳棟別清單（空＝不分棟）。
+ */
+function syncBuildingField(brand, sites, siteSel, bSel) {
+  const s = sites.find(x => String(x.id) === String(siteSel.value));
+  const list = buildingList(brand, s && s.code);
+  const wrap = bSel.closest('div');
+  if (!list.length) {
+    bSel.innerHTML = '<option value="" selected>不分棟</option>';
+    if (wrap) wrap.classList.add('hidden');
+    return list;
+  }
+  if (wrap) wrap.classList.remove('hidden');
+  const cur = bSel.value;
+  bSel.innerHTML = buildingOptions(list, list.includes(cur) ? cur : recallBuilding(list));
+  return list;
+}
+
+/** 這張表要不要選棟別（棟別欄沒被藏起來＝這個工地分棟）。 */
+function buildingRequired(bSel) {
+  const wrap = bSel.closest('div');
+  return !(wrap && wrap.classList.contains('hidden'));
 }
 
 /* ---------------------------------------------------------------------------
@@ -689,6 +820,8 @@ const Draft = {
     Object.entries(fields || {}).forEach(([id, v]) => {
       const el = document.getElementById(id);
       if (!el || el.type === 'file') return;
+      // 棟別選項依工地而定：寫回棟別前先照（已寫回的）工地重建選單，否則選項裡沒有這個值
+      if (id === 'building' && typeof window.BUILDING_SYNC === 'function') window.BUILDING_SYNC();
       if (el.type === 'checkbox' || el.type === 'radio') el.checked = !!v;
       else el.value = v;
     });

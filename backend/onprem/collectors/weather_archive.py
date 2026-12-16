@@ -29,7 +29,6 @@ collectors/weather.py 是給戰情室牆面的：每 15 分鐘抓「今天最新
 
 from __future__ import annotations
 
-import json
 import random
 import time
 from datetime import date, datetime, timedelta
@@ -252,14 +251,12 @@ LEFT JOIN wl ON wl.site_code = wd.site_code AND wl.report_date = wd.obs_date
 
 
 def run_once() -> str:
-    base = env("WEATHER_API_URL").rstrip("/")
-    if not base:
+    accts = w.accounts()
+    if not accts:
         return "未設定 WEATHER_API_URL，已跳過"
-    try:
-        site_map = json.loads(env("WEATHER_SITE_MAP") or "{}")
-    except json.JSONDecodeError:
-        return "WEATHER_SITE_MAP 格式錯誤，已跳過"
-    if not site_map:
+    # 第一個帳號歸檔 WEATHER_SITE_MAP 的測站；WEATHER_SOURCES 的帳號只歸檔自己 site_map 列的測站
+    plan = [(a, a["own_map"] if "own_map" in a else a["site_map"]) for a in accts]
+    if not any(m for _, m in plan):
         return "WEATHER_SITE_MAP 未設定測站，已跳過"
     try:
         first = date.fromisoformat(env("WEATHER_ARCHIVE_FROM") or "2024-01-01")
@@ -267,17 +264,26 @@ def run_once() -> str:
         return "WEATHER_ARCHIVE_FROM 格式應為 YYYY-MM-DD，已跳過"
 
     yesterday = date.today() - timedelta(days=1)
-    uid = w.login(base)
     parts: List[str] = []
     failed = 0
-    for mac, site_code in site_map.items():
+    for acct, site_map in plan:
+        if not site_map:
+            continue
+        base = acct["base"]
         try:
-            n = archive_station(base, uid, mac, site_code, first, yesterday)
-            parts.append(f"{site_code} {n} 筆")
+            uid = w.login(base, acct["user"], acct["password"])
         except Exception as e:                          # noqa: BLE001
-            # 單一測站失敗不影響其他測站；它的進度沒推進，下次從同一天重來
-            failed += 1
-            log(f"{site_code} 歸檔失敗：{e}")
+            failed += len(site_map)
+            log(f"氣象平台登入失敗（{len(site_map)} 台測站本次不歸檔）：{e}")
+            continue
+        for mac, site_code in site_map.items():
+            try:
+                n = archive_station(base, uid, mac, site_code, first, yesterday)
+                parts.append(f"{site_code} {n} 筆")
+            except Exception as e:                      # noqa: BLE001
+                # 單一測站失敗不影響其他測站；它的進度沒推進，下次從同一天重來
+                failed += 1
+                log(f"{site_code} 歸檔失敗：{e}")
     ensure_views()
     msg = f"氣象歸檔至 {yesterday}：" + "、".join(parts)
     return msg + (f"；{failed} 台失敗" if failed else "")

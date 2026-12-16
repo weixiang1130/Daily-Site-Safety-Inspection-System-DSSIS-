@@ -1482,7 +1482,8 @@ def upload_visible(db: Session, user, path_or_key) -> bool:
     if not name or ("/" in name and folder not in ("cctv", "pdf")):
         return False
     if folder == "cctv":
-        return site_scope.sees_project(db, user)
+        # cctv/<工地代碼>/<日期>/<檔名>：看截圖所在工地的工務所（看不到別的工務所的截圖）
+        return site_scope.sees_project(db, user, code=name.split("/", 1)[0])
 
     # LIKE 的萬用字元用反斜線跳脫（ESCAPE 子句 SQL Server、SQLite 都認；工地檢視器用 SQLite）
     def like(col, pat):
@@ -1503,7 +1504,13 @@ def upload_visible(db: Session, user, path_or_key) -> bool:
         # 不看缺失的照片欄——那一欄是使用者自己填的文字，別的工地的人把這個檔名寫進自己的缺失，
         # 就能「認領」別人的照片
         if "-cctv-" in name:
-            return site_scope.sees_project(db, user)
+            from .cctv_hazards import finding_site
+            m = re.search(r"-cctv-(\d+)\.", name)
+            code = finding_site(db, int(m.group(1))) if m else None
+            if not code:                  # 對不到初判項目（舊檔、資料已清）：照第一個監視器工地的工務所
+                from .cctv import snap_site_code
+                code = snap_site_code()
+            return site_scope.sees_project(db, user, code=code)
         has = "%" + _like_esc(name) + "%"
         sites = [s for (s,) in db.query(Finding.site_id).filter(
             or_(like(Finding.photo_before, has), like(Finding.photo_after, has)))]

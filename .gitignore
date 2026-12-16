@@ -67,6 +67,8 @@ sync_state.json
 logs/
 # 雲端呼叫用量與快照指紋：各機器自己的執行時狀態，不是專案內容
 cloud_budget.json
+# 考勤門禁當天的紀錄編號與員工編號（計算在場人數用，隔天重置）
+face_moa_state.json
 wallboard_digest.txt
 
 # 部署包預設輸出到 repo 外的 ../交付_資訊處/；用 --out 指到 repo 內時也不進版控

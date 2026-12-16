@@ -192,7 +192,12 @@ def worklog_sources() -> dict:
     return out
 
 
-def building_labels() -> list:
+def building_labels(site_code: Optional[str] = None) -> list:
+    """訊息裡要比對的棟別詞彙。有設工務所（app/projects.py）時用該工地所屬工務所的棟別——
+    不分棟的工務所不能拿別的工務所的「辦公棟／住宅棟」去比；沒設工務所的單一工地部署照舊讀 BUILDING_LABELS。"""
+    from app import projects
+    if site_code and projects.group_of(site_code) is not None:
+        return projects.labels_of(site_code)
     labels = []
     for pair in (env("BUILDING_LABELS") or "").split(","):
         _, _, label = pair.partition(":")
@@ -639,7 +644,7 @@ def collect_reports(rows: Optional[list] = None, site_code: Optional[str] = None
     本機看板收集（poll_once）與雲端出工資料庫（cloud-runner/push_worklog.py）
     共用這一份解析，兩邊的數字才會一致。
     """
-    labels = building_labels()
+    labels = building_labels(site_code)
     if rows is None:
         rows = fetch_rows()
 
@@ -823,19 +828,54 @@ def _merge_vendor_reports(msgs: list) -> dict:
 
 
 def poll_once() -> str:
-    row_count, parsed, rejects = collect_reports()
+    """每個工務所的 LINE 出工各抓一份（主場站＝WORKLOG_SHEET_URL，其他＝WORKLOG_URL_<代碼>／WORKLOG_SOURCES）。
+    只抓有設工務所（app/projects.py）的工地——WORKLOG_URL_* 也供雲端出工資料庫收其他工地，
+    那些工地沒有看板，不進本機 work_logs。沒設工務所＝只抓主場站（與 2026-12 以前相同）。
+    一個來源失敗不影響其他工地。"""
+    from app import projects
+    first = projects.first_primary()
+    note = ""
+    try:
+        srcs = worklog_sources()
+    except RuntimeError as e:
+        # 其他工地的來源寫錯，不能連主場站的出工都停收
+        note = f"（{e}，其他工地本輪略過）"
+        main_url = (env("WORKLOG_SHEET_URL") or "").strip()
+        srcs = {(env("PRIMARY_SITE_CODE") or "").strip(): main_url} if main_url else {}
+    # 主場站的鍵是 PRIMARY_SITE_CODE；只設了棟別的舊設定就用第一個工務所的主場站，免得寫進沒有工地的列
+    srcs = {(c or first): u for c, u in srcs.items()}
+    # 每個工務所只有一份 LINE 出工，掛在主場站：同工務所其他棟的 WORKLOG_URL_* 是雲端出工資料庫用的
+    keep = set(projects.primaries()) if projects.configured() else {first}
+    srcs = {c: u for c, u in srcs.items() if c in keep or c == first}
+    if not srcs:
+        raise RuntimeError("未設定 WORKLOG_SHEET_URL" + note)
+    if len(srcs) == 1:
+        code, url = next(iter(srcs.items()))
+        return _poll_site(code or None, url) + note
+    out = []
+    for code, url in srcs.items():
+        try:
+            out.append(f"{code or '主場站'}：{_poll_site(code or None, url)}")
+        except Exception as e:                          # noqa: BLE001
+            out.append(f"{code or '主場站'}：本輪失敗 {e}")
+    return "；".join(out) + note
+
+
+def _poll_site(site_code: Optional[str], url: str) -> str:
+    row_count, parsed, rejects = collect_reports(fetch_rows(url), site_code=site_code)
     skipped = sum(1 for x in rejects if not x.get("notice"))
 
     db = SessionLocal()
     created = updated = removed = 0
+    same_site = (WorkLog.site_code == site_code) if site_code else WorkLog.site_code.is_(None)
     try:
         for (rd, bld, vendor), item in parsed.items():
             obj = (db.query(WorkLog)
-                   .filter(WorkLog.report_date == rd,
+                   .filter(same_site, WorkLog.report_date == rd,
                            WorkLog.building == (bld or None),
                            WorkLog.vendor == vendor).first())
             if not obj:
-                obj = WorkLog(report_date=rd, building=bld or None, vendor=vendor)
+                obj = WorkLog(site_code=site_code, report_date=rd, building=bld or None, vendor=vendor)
                 db.add(obj)
                 created += 1
             elif obj.message_id != item["message_id"]:
@@ -850,8 +890,9 @@ def poll_once() -> str:
         ids = {m for item in parsed.values()
                for m in [item["message_id"], *(item.get("superseded_ids") or [])] if m}
         db.flush()
-        rows = db.query(WorkLog.id, WorkLog.message_id, WorkLog.report_date,
-                        WorkLog.building, WorkLog.vendor).all()   # 不載入原文：每 15 分鐘掃一次全表
+        rows = (db.query(WorkLog.id, WorkLog.message_id, WorkLog.report_date,
+                         WorkLog.building, WorkLog.vendor)
+                .filter(same_site).all())   # 不載入原文：每 15 分鐘掃一次這個工地的全部列
         for oid, mid, rd, bld, vendor in rows:
             if mid in ids and (rd, bld or None, vendor) not in keys:
                 db.query(WorkLog).filter(WorkLog.id == oid).delete()

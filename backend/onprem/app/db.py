@@ -503,10 +503,14 @@ class WorkLog(Base):
     vendor_name = Column(Unicode(64))
     trade_class = Column(Unicode(64))
     trade_class_by = Column(Unicode(8))
+    # 哪個工地的 LINE 群組（2026-12-16 起多個工務所各有一份出工回報）。舊資料啟動時補成主場站
+    # （_backfill_worklog_site）；沒設工務所的單一工地部署可為空、看板不依工地過濾
+    site_code = Column(Unicode(32))
 
     __table_args__ = (
         # 看板每分鐘查「今日出工」，月工時統計依日期範圍掃
         Index("ix_worklog_date", "report_date"),
+        Index("ix_worklog_site_date", "site_code", "report_date"),
     )
 
 
@@ -989,7 +993,25 @@ def _create_schema():
     _widen_text_columns()
     _add_missing_indexes()
     _backfill_updated_at()
+    _backfill_worklog_site()
     _create_views()
+
+
+def _backfill_worklog_site():
+    """work_logs.site_code 是 2026-12-16 補的欄位：之前只收主場站一份 LINE 出工，舊列補成主場站。
+    主場站＝projects.first_primary()（PRIMARY_SITE_CODE，沒設就取 BUILDING_LABELS 第一個）；
+    兩個都沒設（單一工地部署、工地檢視器）就不補，看板也不依工地過濾。"""
+    from sqlalchemy import text as _t
+    from . import projects
+    primary = projects.first_primary()
+    if not primary:
+        return
+    try:
+        with engine.begin() as conn:
+            if conn.execute(_t("SELECT 1 FROM work_logs WHERE site_code IS NULL")).first():
+                conn.execute(_t("UPDATE work_logs SET site_code = :c WHERE site_code IS NULL"), {"c": primary})
+    except Exception as e:                            # noqa: BLE001
+        _schema_problem("補 work_logs.site_code", e)
 
 
 def _backfill_updated_at():

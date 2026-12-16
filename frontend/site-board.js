@@ -395,7 +395,9 @@ async function initSites(brand) {
   // 預設工地：網址參數 > 上次選的 > 主場站 > 第一個
   const urlId = parseInt(new URLSearchParams(location.search).get('site_id'), 10);
   const saved = parseInt(recallPref('boardSite'), 10);
-  const primary = sites.find(s => s.code === (brand.primary_site_code || '').trim());
+  // 主場站：第一個工務所的；看不到它（別的工務所的人）就取自己工務所的主場站
+  const prim = projectPrimaries(brand);
+  const primary = prim.map(c => sites.find(s => s.code === c)).find(Boolean);
   SITE_ID = [urlId, saved, primary && primary.id, sites[0] && sites[0].id]
     .find(v => sites.some(s => s.id === v)) || null;
   if (SITE_ID) sel.value = SITE_ID;

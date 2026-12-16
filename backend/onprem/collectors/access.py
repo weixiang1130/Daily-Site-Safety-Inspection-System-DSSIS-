@@ -38,6 +38,7 @@ DNS 也解析得到，但 TCP 不通，是網段之間的防火牆規則。因�
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from datetime import datetime
@@ -120,67 +121,100 @@ def connect():
                        f"請確認這台機器連得到 {host} 的 1433 埠。")
 
 
+def site_filters() -> dict:
+    """{地點關鍵字: 工地代碼}。第一組＝ACCESS_SITE_LIKE→PRIMARY_SITE_CODE；其他工務所在
+    ACCESS_SITE_MAP（JSON，例 {"地點關鍵字":"BD10"}）。同一張檢視表以地點欄位分工地。"""
+    out = {}
+    if env("ACCESS_SITE_LIKE"):
+        from app import projects
+        out[env("ACCESS_SITE_LIKE")] = projects.first_primary()
+    raw = env("ACCESS_SITE_MAP") or ""
+    if raw.strip():
+        try:
+            extra = json.loads(raw)
+            if not isinstance(extra, dict):
+                raise ValueError
+        except ValueError:
+            log("ACCESS_SITE_MAP 格式錯誤（應為 JSON 物件 {關鍵字: 工地代碼}），其他工地本輪略過")
+            extra = {}
+        for k, v in extra.items():
+            k, v = str(k).strip(), ("" if v is None else str(v)).strip()
+            if k and v:
+                out[k] = v
+            else:
+                log("ACCESS_SITE_MAP 有一筆關鍵字或工地代碼是空的，已略過")
+    return out
+
+
 def poll_once() -> str:
     if not env("ACCESS_DB_HOST"):
         return "未設定 ACCESS_DB_HOST，已跳過"
-
-    view = env("ACCESS_DB_VIEW")
-    site_like = env("ACCESS_SITE_LIKE")
-    site_code = env("PRIMARY_SITE_CODE")
-    if not site_like:
+    filters = site_filters()
+    if not filters:
         return "未設定 ACCESS_SITE_LIKE，無法篩出本工地——不寫入任何資料"
-
     conn = connect()
-    cur = conn.cursor()
     try:
-        cur.execute(f"SELECT TOP 0 * FROM {view}")
-        columns = [d[0] for d in cur.description]
-
-        col_loc = pick("location", columns)
-        if not col_loc:
-            # 沒有地點欄位就無法只算本工地。全公司加總掛在本工地名稱下，
-            # 比沒有數字更糟。
-            return ("找不到地點欄位，無法篩出本工地，未寫入任何資料。\n"
-                    f"檢視表實際欄位：{', '.join(columns)}\n"
-                    "請用 ACCESS_COL_LOCATION 指定正確欄位。")
-
-        col_dir = pick("direction", columns)
-        col_person = pick("person", columns)
-
-        where = f"WHERE {col_loc} LIKE ?"
-        args = (f"%{site_like}%",)
-
-        # 目前在場人數。有人員欄位就去重——同一人多次刷卡不該被算成多人。
-        target = f"DISTINCT {col_person}" if col_person else "*"
-        cur.execute(f"SELECT COUNT({target}) FROM {view} {where}", args)
-        present = int(cur.fetchone()[0] or 0)
-
-        metrics = {"headcount_present": present}
-        # 把採用的欄位印出來。這張檢視表的語意（每列是「目前在場的人」還是
-        # 「一筆進出紀錄」）尚未實地確認過；印出來才能讓第一次跑的人
-        # 對照牆上的數字是否合理，而不是等到疏散時才發現不對。
-        log(f"採用欄位：地點={col_loc}、方向={col_dir or '無'}、"
-            f"人員={col_person or '無（未去重）'}；"
-            f"篩選 {col_loc} LIKE %{site_like}%")
-
-        # 進出場人次分開統計。方向欄位的實際值未經現場確認，
-        # 對不上任何一組就不寫這兩項，只寫在場人數。
-        if col_dir:
-            cur.execute(
-                f"SELECT {col_dir}, COUNT(*) FROM {view} {where} GROUP BY {col_dir}",
-                args)
-            rows = cur.fetchall()
-            ins = sum(n for v, n in rows if str(v).strip().lower() in IN_VALUES)
-            outs = sum(n for v, n in rows if str(v).strip().lower() in OUT_VALUES)
-            if ins or outs:
-                metrics["headcount_in"] = ins
-                metrics["headcount_out"] = outs
-            else:
-                seen = sorted({str(v) for v, _ in rows})[:8]
-                log(f"{col_dir} 的值 {seen} 對不上已知的進出表示法，"
-                    "本輪只寫入在場人數")
+        out = []
+        for site_like, site_code in filters.items():
+            # 一個工地失敗（例如地點欄位對不上）不影響其他工地
+            try:
+                out.append(f"{site_code or '主場站'}：{_poll_site(conn, site_like, site_code)}")
+            except Exception as e:                      # noqa: BLE001
+                out.append(f"{site_code or '主場站'}：本輪失敗 {str(e)[:200]}")
+        return "；".join(out)
     finally:
         conn.close()
+
+
+def _poll_site(conn, site_like: str, site_code: str) -> str:
+    view = env("ACCESS_DB_VIEW")
+    cur = conn.cursor()
+    cur.execute(f"SELECT TOP 0 * FROM {view}")
+    columns = [d[0] for d in cur.description]
+
+    col_loc = pick("location", columns)
+    if not col_loc:
+        # 沒有地點欄位就無法只算本工地。全公司加總掛在本工地名稱下，
+        # 比沒有數字更糟。
+        return ("找不到地點欄位，無法篩出本工地，未寫入任何資料。\n"
+                f"檢視表實際欄位：{', '.join(columns)}\n"
+                "請用 ACCESS_COL_LOCATION 指定正確欄位。")
+
+    col_dir = pick("direction", columns)
+    col_person = pick("person", columns)
+
+    where = f"WHERE {col_loc} LIKE ?"
+    args = (f"%{site_like}%",)
+
+    # 目前在場人數。有人員欄位就去重——同一人多次刷卡不該被算成多人。
+    target = f"DISTINCT {col_person}" if col_person else "*"
+    cur.execute(f"SELECT COUNT({target}) FROM {view} {where}", args)
+    present = int(cur.fetchone()[0] or 0)
+
+    metrics = {"headcount_present": present}
+    # 把採用的欄位印出來。這張檢視表的語意（每列是「目前在場的人」還是
+    # 「一筆進出紀錄」）尚未實地確認過；印出來才能讓第一次跑的人
+    # 對照牆上的數字是否合理，而不是等到疏散時才發現不對。
+    log(f"採用欄位：地點={col_loc}、方向={col_dir or '無'}、"
+        f"人員={col_person or '無（未去重）'}；"
+        f"篩選 {col_loc} LIKE %{site_like}%")
+
+    # 進出場人次分開統計。方向欄位的實際值未經現場確認，
+    # 對不上任何一組就不寫這兩項，只寫在場人數。
+    if col_dir:
+        cur.execute(
+            f"SELECT {col_dir}, COUNT(*) FROM {view} {where} GROUP BY {col_dir}",
+            args)
+        rows = cur.fetchall()
+        ins = sum(n for v, n in rows if str(v).strip().lower() in IN_VALUES)
+        outs = sum(n for v, n in rows if str(v).strip().lower() in OUT_VALUES)
+        if ins or outs:
+            metrics["headcount_in"] = ins
+            metrics["headcount_out"] = outs
+        else:
+            seen = sorted({str(v) for v, _ in rows})[:8]
+            log(f"{col_dir} 的值 {seen} 對不上已知的進出表示法，"
+                "本輪只寫入在場人數")
 
     now = datetime.now()
     db = SessionLocal()

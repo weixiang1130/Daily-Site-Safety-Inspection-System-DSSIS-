@@ -13,7 +13,8 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, time as dtime, timedelta
 
-from .cctv import snap_site_code
+from . import projects
+from .cctv import snap_site_code, snap_site_codes
 from .cctv_hazards import image_path
 from .db import (CctvHazardCheck, CctvHazardFinding, CctvHazardReview, CctvSnapshot,
                  SessionLocal, WorkLog)
@@ -39,16 +40,20 @@ def _day_range(d: date):
     return datetime.combine(d, dtime.min), datetime.combine(d + timedelta(days=1), dtime.min)
 
 
-def work_context(d: date) -> str:
+def work_context(d: date, site: str | None = None) -> str:
     """當天 LINE 出工回報摘要（本機 work_logs，收集程式每 15 分鐘更新）。
+    site＝截圖所在的工地：只放它那個工務所的出工（一個工務所的圖不能拿另一個工務所的出工來對）。
 
     只放判讀用得到的欄位：棟別、廠商、人數、工種、施作項目。
     出工＝當天投入的人力，不代表畫面當下在場（2026-10-30 檢討會）。
     人數未知（None）的照列——與工地看板 worklog_section 同一規則，只排除更正為 0 的。
     """
     with SessionLocal() as s:
-        rows = (s.query(WorkLog).filter(WorkLog.report_date == d)
-                .order_by(WorkLog.building, WorkLog.vendor).all())
+        q = s.query(WorkLog).filter(WorkLog.report_date == d)
+        codes = projects.scope_codes(site) if site else None
+        if codes is not None:
+            q = q.filter(WorkLog.site_code.in_(sorted(codes)))
+        rows = q.order_by(WorkLog.building, WorkLog.vendor).all()
     lines = []
     for r in rows:
         if r.headcount == 0:
@@ -66,6 +71,11 @@ def work_context(d: date) -> str:
 # ---------------------------------------------------------------------------
 # pending：待判讀清單
 # ---------------------------------------------------------------------------
+def _sites() -> list:
+    """有監視器的工地（每個工務所各自的 NVR）；沒設定時沿用單一工地代碼。"""
+    return snap_site_codes() or [snap_site_code()]
+
+
 def _checked_snapshot_ids(s):
     """已有項目被現場查核過（確認或排除）的截圖：不再重判。
 
@@ -86,27 +96,33 @@ def pending(d: date, limit: int) -> dict:
         reviewed = s.query(CctvHazardReview.snapshot_id).filter(
             CctvHazardReview.prompt_version == PROMPT_VERSION)
         snaps = (s.query(CctvSnapshot)
-                 .filter(CctvSnapshot.site_code == snap_site_code(),
+                 .filter(CctvSnapshot.site_code.in_(_sites()),
                          CctvSnapshot.taken_at >= lo, CctvSnapshot.taken_at < hi,
                          ~CctvSnapshot.id.in_(reviewed),
                          ~CctvSnapshot.id.in_(_checked_snapshot_ids(s)))
                  .order_by(CctvSnapshot.taken_at, CctvSnapshot.camera)
                  .limit(limit).all())
-    items, dates = [], []
+    items, contexts = [], {}
+    multi = len(_sites()) > 1
     for sn in snaps:
         if image_path(sn) is None:
             continue                                    # 檔案已依保留天數刪除
         day = sn.taken_at.date().isoformat()
-        if day not in dates:
-            dates.append(day)
+        # 只有一個監視器工地時鍵就是日期（與 2026-12 以前相同）；多個工地時「工地 日期」
+        key = f"{sn.site_code} {day}" if multi else day
+        if key not in contexts:
+            contexts[key] = work_context(date.fromisoformat(day), sn.site_code)
         items.append({"snapshot_id": sn.id, "camera": sn.camera, "camera_label": sn.camera_label,
-                      "taken_at": sn.taken_at.strftime("%Y-%m-%d %H:%M:%S"), "work_date": day})
+                      "site_code": sn.site_code,
+                      "taken_at": sn.taken_at.strftime("%Y-%m-%d %H:%M:%S"), "work_date": day,
+                      "context_key": key})
     return {
-        "date": d.isoformat(), "site_code": snap_site_code(), "prompt_version": PROMPT_VERSION,
+        "date": d.isoformat(), "site_code": snap_site_code(), "site_codes": _sites(),
+        "prompt_version": PROMPT_VERSION,
         "categories": CATEGORIES,
         "category_guide": {k: [m["text"] for m in v] for k, v in GUIDE.items()},
-        # 依截圖日期查對應那天的出工（補判前幾天的圖時，要看那一天的出工）
-        "work_context": {day: work_context(date.fromisoformat(day)) for day in dates},
+        # 依截圖的工地與日期查對應的出工（補判前幾天的圖時，要看那一天的出工）
+        "work_context": contexts,
         "pending": items,
     }
 
@@ -222,14 +238,16 @@ def record(data: dict) -> str:
                 s.delete(old)
                 s.flush()
             d = sn.taken_at.date()
-            if d not in ctx_cache:
-                ctx_cache[d] = work_context(d)
+            # 與 pending() 餵給判讀的同一份：只含這張圖所屬工務所的出工（work_context 欄位要可重現）
+            ck = (sn.site_code, d)
+            if ck not in ctx_cache:
+                ctx_cache[ck] = work_context(d, sn.site_code)
             rv = CctvHazardReview(
                 snapshot_id=sid, prompt_version=PROMPT_VERSION, reviewer=reviewer,
                 reviewed_at=datetime.now(), usable=usable,
                 scene=r.get("scene"), work_items=r.get("work_items"),
                 people_count=people, risk_level=risk,
-                work_context=ctx_cache[d], result_json=json.dumps(r, ensure_ascii=False))
+                work_context=ctx_cache[ck], result_json=json.dumps(r, ensure_ascii=False))
             s.add(rv)
             s.flush()
             for h in hz:
@@ -251,7 +269,7 @@ def summary(d: date) -> str:
     lo, hi = _day_range(d)
     with SessionLocal() as s:
         snaps = (s.query(CctvSnapshot)
-                 .filter(CctvSnapshot.site_code == snap_site_code(),
+                 .filter(CctvSnapshot.site_code.in_(_sites()),
                          CctvSnapshot.taken_at >= lo, CctvSnapshot.taken_at < hi)
                  .order_by(CctvSnapshot.taken_at, CctvSnapshot.camera).all())
         latest = {}

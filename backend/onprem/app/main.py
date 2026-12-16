@@ -39,7 +39,7 @@ from .heat_guidance import heat_guidance
 from .cold_guidance import YELLOW as COLD_AT, cold_guidance  # noqa: E402
 from .noise_guidance import noise_guidance, period_alarms
 from .work_hazards import guide_of, hazards_of
-from . import cctv, cctv_hazards, cctv_library, site_scope
+from . import cctv, cctv_hazards, cctv_library, projects, site_scope
 from .db import (
     UPLOAD_DIR,
     BASE_DIR, CctvSnapshot, Coordination, CoordinationAttendee, DeviceReading, Finding, FormItem,
@@ -116,6 +116,9 @@ BRANDING = {
     # 棟別選項：BUILDING_LABELS 的標籤值依序去重。前端填報選單據此建立，
     # 未設定時退回預設清單（frontend/common.js 的 BUILDINGS）。
     "buildings": list(dict.fromkeys(BUILDING_LABELS.values())),
+    # 工務所清單（app/projects.py）：[{primary, sites: {工地代碼: 棟別}}]。前端依「選的工地」
+    # 決定填報要列哪個主場站、棟別選單有哪些（不分棟的工務所＝沒有棟別選單）。沒設＝空清單、照舊
+    "projects": projects.public(),
     # 戰情室就跑在這裡，首頁要顯示入口。
     "war_room": True,
     # 看板模式（讀雲端快照）只在雲端；地端看板走即時查詢。
@@ -363,11 +366,20 @@ def save_board_cctv_mode(site_id: int, request: Request, payload: dict = Body(..
 # （backend/cloud-runner/run_external.py）共用同一份組裝邏輯——兩邊輸出的
 # 欄位必須一致，雲端合併時才不用再轉換，也不會各改各的而靜默分歧。
 # ---------------------------------------------------------------------------
-def worklog_section(db: Session, today: date):
-    """本日出工。回傳 (WorkLog 物件清單, 看板用 dict)，物件清單供危害對應。"""
+def _site_filter(column, codes):
+    """codes＝None：不依工地過濾（沒設工務所的單一工地部署、雲端排程）；否則限這幾個工地代碼。"""
+    if codes is None:
+        return ()
+    return (column.in_(sorted(codes)),) if codes else (column == "\x00never",)
+
+
+def worklog_section(db: Session, today: date, codes=None):
+    """本日出工。回傳 (WorkLog 物件清單, 看板用 dict)，物件清單供危害對應。
+    codes＝看板工地的工務所（projects.scope_codes）；None＝不過濾。"""
     # 0 人＝施工回報更正版把這家改成沒出工（見 collectors/worklog.py），不上牆；
     # 人數未知（None）的照常顯示
-    wl = [w for w in (db.query(WorkLog).filter(WorkLog.report_date == today)
+    wl = [w for w in (db.query(WorkLog).filter(WorkLog.report_date == today,
+                                               *_site_filter(WorkLog.site_code, codes))
                       .order_by(WorkLog.building, WorkLog.vendor).all())
           if w.headcount != 0]
     # 今天才收到、日期卻寫之前的：多半沿用範本忘了改日期。不自動搬到今天（也可能是
@@ -375,7 +387,8 @@ def worklog_section(db: Session, today: date):
     start = datetime(today.year, today.month, today.day)
     reported = {w.vendor for w in wl}
     late = {}
-    for w in (db.query(WorkLog).filter(WorkLog.report_date < today, WorkLog.reported_at >= start)
+    for w in (db.query(WorkLog).filter(WorkLog.report_date < today, WorkLog.reported_at >= start,
+                                       *_site_filter(WorkLog.site_code, codes))
               .order_by(WorkLog.reported_at).all()):
         if w.vendor not in reported:
             late[(w.vendor, w.report_date)] = w
@@ -410,8 +423,9 @@ def hazards_section(worklogs, tasks=()) -> list:
     for w in worklogs:
         note(f"{w.trade or ''} {w.tasks or ''}",
              w.vendor + (f"（{w.building}）" if w.building else ""))
+    labels = projects.labels() or BUILDING_LABELS
     for t in tasks:
-        bld = BUILDING_LABELS.get(t.site_code)
+        bld = labels.get(t.site_code)
         note(t.name, t.name[:16] + (f"（{bld}）" if bld else ""))
     # measures：該危害的法定應辦事項（含條號），牆上的危害面板逐項列出
     return sorted([{"label": k, "sources": v, "measures": guide_of(k)}
@@ -422,8 +436,8 @@ def hazards_section(worklogs, tasks=()) -> list:
 def gate_headcount(db: Session, primary_code: str) -> Optional[dict]:
     """門禁（人臉辨識／門禁資料庫）的在場、進場、出場人數，取一小時內最新一筆。
 
-    固定以主場站為準，解析不到就回 None（不顯示）——退回全公司加總會把總和
-    放在單一工地名稱底下，疏散時會照著錯的數字點名。
+    以看板工地所屬工務所的主場站為準（呼叫端傳入），解析不到就回 None（不顯示）——
+    退回全公司加總會把總和放在單一工地名稱底下，疏散時會照著錯的數字點名。
     """
     head_since = datetime.now() - timedelta(hours=1)
     rows = (db.query(DeviceReading)
@@ -451,11 +465,14 @@ def news_section(db: Session, limit: int = 8) -> list:
             .limit(limit).all()]
 
 
-def planned_tasks(db: Session, day: date) -> list:
+def planned_tasks(db: Session, day: date, codes=None) -> list:
     """列控表當天進行中的葉工項。工地看板與監視器頁的「應注意危害」共用，
-    兩個畫面對同一天才不會推出不同的危害清單。"""
-    primary_code = BRANDING["primary_site_code"]
-    codes = list(BUILDING_LABELS) or ([primary_code] if primary_code else [])
+    兩個畫面對同一天才不會推出不同的危害清單。
+    codes＝看板工地的工務所；None＝沒設工務所時沿用舊規則（BUILDING_LABELS 或主場站）。"""
+    if codes is None:
+        primary_code = BRANDING["primary_site_code"]
+        codes = list(BUILDING_LABELS) or ([primary_code] if primary_code else [])
+    codes = sorted(codes)
     if not codes:
         return []
     return (db.query(PlannedTask)
@@ -479,12 +496,19 @@ def board_data(site_id: int, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(404, "工地不存在或已停用")
     today = date.today()
     # 出工、門禁、列控表、測站是工務所共用的來源：只放在工務所涵蓋的工地看板上，
-    # 別的工地看板不能帶出這個工務所的出工名單（見 site_scope）
+    # 而且只放「這個工地所屬工務所」的——一個工務所的看板不能帶出另一個工務所的出工名單（見 projects、site_scope）
     shared = site_scope.site_in_project(site)
+    codes = projects.scope_codes(site.code)          # None＝沒設工務所：不依工地過濾（單一工地部署）
+    primary_code = projects.primary_of(site.code) if codes is not None else BRANDING["primary_site_code"]
 
-    # 環境：看板固定顯示主場站的測站；主場站對不到就退而取危害最高的一站
+    # 環境：看板顯示工務所主場站的測站；主場站沒有測站就取同工務所危害最高的一站
     env_all = environment_snapshot(db) if shared else []
-    primary_code = BRANDING["primary_site_code"]
+    if codes is not None:
+        # 沒對應到任何工務所的測站（WEATHER_SITE_MAP 漏寫）算第一個工務所的，與分組前一樣有退路
+        allc = projects.all_codes()
+        first = set(projects.groups()[0]["sites"]) if projects.groups() else set()
+        env_all = [s for s in env_all
+                   if s["site_code"] in codes or (codes == first and s["site_code"] not in allc)]
     station = next((s for s in env_all if s["site_code"] == primary_code),
                    env_all[0] if env_all else None)
 
@@ -493,11 +517,11 @@ def board_data(site_id: int, request: Request, db: Session = Depends(get_db)):
     stats = finding_stats(db, site_scope.scope(user, anonymous_all=PUBLIC_DASHBOARD))
 
     # 本日出工（工務所 LINE 出工回報，collectors/worklog.py 解析落地）
-    wl, worklog = worklog_section(db, today) if shared else ([], {
+    wl, worklog = worklog_section(db, today, codes) if shared else ([], {
         "date": today.isoformat(), "total": 0, "late": [], "rows": []})
 
     # 今日作業危害告知：出工＋列控表今日進行中的葉工項
-    hazards = hazards_section(wl, planned_tasks(db, today) if shared else [])
+    hazards = hazards_section(wl, planned_tasks(db, today, codes) if shared else [])
 
     # 無災害紀錄以「天」計：起算日當天算第 1 天，逐日累計；起算日
     # （出過事就改成復工日重算）與起算前已累計天數由看板維護頁提供。
@@ -518,7 +542,8 @@ def board_data(site_id: int, request: Request, db: Session = Depends(get_db)):
     lm_end = first_this - timedelta(days=1)
     lm = (db.query(func.coalesce(func.sum(WorkLog.headcount), 0))
           .filter(WorkLog.report_date >= lm_end.replace(day=1),
-                  WorkLog.report_date <= lm_end).scalar()) if shared else 0
+                  WorkLog.report_date <= lm_end,
+                  *_site_filter(WorkLog.site_code, codes)).scalar()) if shared else 0
     record = {
         "days": days,
         "last_month_mandays": int(lm or 0),
@@ -1009,29 +1034,95 @@ async def upload_photo(file: UploadFile = File(...), user=Depends(need_login)):
 # 沒設定隨機截圖（CCTV_SNAP_SOURCES）的主機與工地檢視器，整組回 404，
 # 前端看 branding.cctv_hazards 就不會呼叫。
 # ---------------------------------------------------------------------------
-def _cctv_gate(request: Request):
+def _cctv_sites_for(request: Request, safe: bool = False) -> list:
+    """這個人看得到的監視器工地（依設定順序）。每個工務所各有自己的 NVR（2026-12-16 起），
+    只看得到自己工務所的；管理員與內網免登入的牆面（PUBLIC_DASHBOARD）全部看得到，
+    其他未登入的請求看不到任何一個。
+    safe＝設定檔 CCTV_SNAP_SOURCES 寫錯時當作沒有監視器（品牌設定、首頁動態這種每頁都打的
+    API 不能因為監視器設定有錯就整個失敗；監視器頁本身仍回錯誤讓人看到）。"""
+    try:
+        sites = cctv.snap_site_codes()
+    except Exception as e:                              # noqa: BLE001
+        if not safe:
+            raise
+        print(f"[cctv] CCTV_SNAP_SOURCES 讀不出來，監視器功能暫停：{str(e)[:160]}")
+        return []
+    user = current_user(request)
+    if not user:
+        return sites if PUBLIC_DASHBOARD else []
+    if site_scope.unrestricted(user):
+        return sites
+    with SessionLocal() as db:
+        return [c for c in sites if site_scope.sees_project(db, user, code=c)]
+
+
+def _cctv_gate(request: Request, site: Optional[str] = None) -> str:
+    """監視器路由的關卡。回傳要看的監視器工地代碼：site 有給就檢查看不看得到，
+    沒給就取這個人看得到的第一個。看不到一律 404（不洩漏別的工地有監視器）。"""
     if not cctv.snap_configured():
         raise HTTPException(status_code=404, detail="這台主機沒有設定監視器截圖")
     user = current_user(request)
     if not PUBLIC_DASHBOARD and not user:
         raise HTTPException(status_code=401, detail="請先登入")
-    # 監視器是工務所共用的來源：綁在工務所涵蓋的工地（或管理員）才看得到（site_scope）
-    if user and user.get("role") != site_scope.ADMIN:
-        with SessionLocal() as db:
-            if not site_scope.sees_project(db, user):
-                raise HTTPException(status_code=404, detail="這個工地沒有監視器")
+    # 監視器是工務所共用的來源：綁在該工務所的工地（或管理員）才看得到（site_scope）
+    visible = _cctv_sites_for(request)
+    if site:
+        if site not in visible:
+            raise HTTPException(status_code=404, detail="這個工地沒有監視器")
+        return site
+    if not visible:
+        raise HTTPException(status_code=404, detail="這個工地沒有監視器")
+    return visible[0]
 
 
-def _cctv_site_writer(db: Session, user) -> None:
+def _cctv_board_site(request: Request, db: Session, site: Optional[str], site_id: Optional[int]):
+    """看板與缺失清單帶 site_id：那個工地本身有監視器就看它的，沒有就回 None（呼叫端回空清單）。"""
+    if site_id is not None:
+        st = db.get(Site, site_id)
+        code = (st.code or "").strip() if st else ""
+        if code not in cctv.snap_site_codes():
+            _cctv_gate(request)
+            return None
+        site = code
+    return _cctv_gate(request, site)
+
+
+def _cctv_site_writer(db: Session, user, site_code: str) -> None:
     """確認屬實會在監視器所在的工地開缺失、排除會記在那個工地的判讀上：要看得到那個工地才能做
     （管理員、或同一個工務所的人——工務所的工地互通，見 site_scope）。"""
-    if not _is_cctv_site_writer(db, user):
+    if not _is_cctv_site_writer(db, user, site_code):
         raise HTTPException(status_code=403, detail="監視器屬於另一個工地，請由該工地的人員查核")
 
 
-def _is_cctv_site_writer(db: Session, user) -> bool:
-    site = db.query(Site).filter(Site.code == cctv.snap_site_code()).first()
+def _is_cctv_site_writer(db: Session, user, site_code: Optional[str] = None) -> bool:
+    site = db.query(Site).filter(Site.code == (site_code or cctv.snap_site_code())).first()
     return site_scope.allowed(user, site.id if site else None)
+
+
+def _cctv_record_gate(request: Request, db: Session, code: Optional[str], detail: str) -> str:
+    """以截圖或初判項目編號進來的路由：依那筆資料自己的工地判斷看不看得到。
+    不要求工地還在目前的監視器設定裡——NVR 拿掉或改過 CCTV_SNAP_SITE 之後，
+    舊截圖與查核單（保存三年）仍要讀得到。查無此筆與屬於看不到的工地回同一個 404，不洩漏有沒有這筆。"""
+    if not cctv.snap_configured():
+        raise HTTPException(status_code=404, detail="這台主機沒有設定監視器截圖")
+    user = current_user(request)
+    if not PUBLIC_DASHBOARD and not user:
+        raise HTTPException(status_code=401, detail="請先登入")
+    if code is None:
+        raise HTTPException(status_code=404, detail=detail)
+    if user and user.get("role") != site_scope.ADMIN and not site_scope.sees_project(db, user, code=code):
+        raise HTTPException(status_code=404, detail=detail)
+    return code
+
+
+def _cctv_finding_gate(request: Request, db: Session, finding_id: int) -> str:
+    """以初判項目編號進來的路由：項目所在工地要看得到。"""
+    return _cctv_record_gate(request, db, cctv_hazards.finding_site(db, finding_id),
+                             "查無此項目，或該截圖已重新判讀")
+
+
+def _cctv_snapshot_gate(request: Request, db: Session, snapshot_id: int) -> str:
+    return _cctv_record_gate(request, db, cctv_hazards.snapshot_site(db, snapshot_id), "查無此截圖")
 
 
 def _logged_in(request: Request) -> bool:
@@ -1056,21 +1147,26 @@ def _jpeg_or_304(request: Request, tag: str, data_fn):
 
 
 @app.get("/api/cctv-hazards")
-def cctv_hazards_overview(request: Request, day: Optional[str] = None,
+def cctv_hazards_overview(request: Request, day: Optional[str] = None, site: Optional[str] = None,
                           db: Session = Depends(get_db)):
-    _cctv_gate(request)
+    """site＝哪個工地的監視器（每個工務所各一組）；不給＝看得到的第一個。"""
+    code = _cctv_gate(request, site)
     try:
         d = date.fromisoformat(day) if day else date.today()
     except ValueError:
         raise HTTPException(status_code=400, detail="日期格式應為 YYYY-MM-DD")
-    wl, _ = worklog_section(db, d)
-    return cctv_hazards.overview(db, d, hazards_section(wl, planned_tasks(db, d)),
-                                 full=_logged_in(request))
+    codes = projects.scope_codes(code)                  # 應注意危害只看這個工務所的出工與列控表
+    wl, _ = worklog_section(db, d, codes)
+    out = cctv_hazards.overview(db, d, hazards_section(wl, planned_tasks(db, d, codes)),
+                                full=_logged_in(request), site=code)
+    out["site_code"] = code
+    out["sites"] = _cctv_sites_for(request)
+    return out
 
 
 @app.get("/api/cctv-hazards/snapshot/{snapshot_id}")
 def cctv_hazards_snapshot(snapshot_id: int, request: Request, db: Session = Depends(get_db)):
-    _cctv_gate(request)
+    _cctv_snapshot_gate(request, db, snapshot_id)
     detail = cctv_hazards.snapshot_detail(db, snapshot_id, full=_logged_in(request))
     if detail is None:
         raise HTTPException(status_code=404, detail="查無此截圖")
@@ -1081,7 +1177,7 @@ def cctv_hazards_snapshot(snapshot_id: int, request: Request, db: Session = Depe
 def cctv_hazards_image(snapshot_id: int, request: Request, w: Optional[int] = None,
                        db: Session = Depends(get_db)):
     """原始截圖。w＝縮小寬度（監視器頁卡片用 640，框由前端以比例座標疊上）。"""
-    _cctv_gate(request)
+    _cctv_snapshot_gate(request, db, snapshot_id)
     s = db.get(CctvSnapshot, snapshot_id)
     path = cctv_hazards.image_path(s) if s else None
     if path is None:
@@ -1097,7 +1193,11 @@ def cctv_hazards_image(snapshot_id: int, request: Request, w: Optional[int] = No
 @app.get("/api/cctv/live/{camera}")
 def cctv_live(camera: str, request: Request):
     """工地看板「即時畫面」用：隨機截圖設定中的畫面即時取一張（伺服器端快取 3 秒）。"""
-    _cctv_gate(request)
+    code = cctv.camera_site(camera)
+    if code is None or code not in _cctv_sites_for(request):
+        _cctv_gate(request)
+        # 沒有這個畫面、與畫面屬於看不到的工地回同一個訊息
+        raise HTTPException(status_code=404, detail=f"畫面 {camera} 不在設定內")
     try:
         data, at = cctv.live_snapshot(camera)
     except ValueError as e:
@@ -1114,18 +1214,21 @@ def cctv_live(camera: str, request: Request):
 
 
 @app.get("/api/cctv/live-cameras")
-def cctv_live_cameras(request: Request):
-    """即時六格頁用：隨機截圖設定中的畫面清單（不含網址帳密），依設定順序。"""
-    _cctv_gate(request)
-    return {"cameras": cctv.snap_cameras()}
+def cctv_live_cameras(request: Request, site: Optional[str] = None):
+    """即時六格頁用：隨機截圖設定中的畫面清單（不含網址帳密），依設定順序。
+    site＝哪個工地的（不給＝看得到的第一個）；sites＝這個人看得到的監視器工地（頁面切換用）。"""
+    code = _cctv_gate(request, site)
+    return {"site_code": code, "sites": _cctv_sites_for(request), "cameras": cctv.snap_cameras(code)}
 
 
 @app.get("/api/cctv-hazards/alerts")
 def cctv_hazards_alerts(request: Request, site_id: Optional[int] = None, sev: int = 2,
-                        db: Session = Depends(get_db)):
+                        site: Optional[str] = None, db: Session = Depends(get_db)):
     """看板用：待查核項目＋各畫面最新判讀。規則見 cctv_hazards 模組說明。"""
-    _cctv_gate(request)
-    return cctv_hazards.alerts(db, site_id=site_id, min_severity=_sev(sev))
+    code = _cctv_board_site(request, db, site, site_id)
+    if code is None:
+        return {"site_code": None, "items": [], "cameras": [], "suppressed": 0}
+    return cctv_hazards.alerts(db, site_id=site_id, min_severity=_sev(sev), site=code)
 
 
 @app.get("/api/cctv-hazards/annotated/{snapshot_id}")
@@ -1136,7 +1239,7 @@ def cctv_hazards_annotated(snapshot_id: int, request: Request, f: Optional[int] 
     ETag 由（截圖、最新判讀、強調項、門檻、寬度）組成，先算 ETag 再決定要不要畫：
     看板每 15 秒換圖、縮圖重新整理，只要判讀沒變都是 304。
     """
-    _cctv_gate(request)
+    _cctv_snapshot_gate(request, db, snapshot_id)
     width = cctv_hazards._clamp_width(w)
     hit = cctv_hazards.annotated_etag(db, snapshot_id, f, _sev(sev), width)
     if hit is None:
@@ -1150,7 +1253,7 @@ def cctv_hazards_annotated(snapshot_id: int, request: Request, f: Optional[int] 
 def cctv_hazards_item(finding_id: int, request: Request, db: Session = Depends(get_db),
                       user=Depends(need_login)):
     """單一初判項目：缺失清單從監視器頁連過來時，不在待查核清單裡也能查核。"""
-    _cctv_gate(request)
+    _cctv_finding_gate(request, db, finding_id)
     item = cctv_hazards.item_detail(db, finding_id)
     if item is None:
         raise HTTPException(status_code=404, detail="查無此項目，或該截圖已重新判讀")
@@ -1162,7 +1265,7 @@ def cctv_hazards_report(finding_id: int, request: Request, db: Session = Depends
                         user=Depends(need_login)):
     """單一危害項目的查核單 PDF。即時產生、不存檔：資料都在資料庫，
     隨時可重產；查核後的紙本簽名掃描才是要留存的紀錄。已查核的帶出結果與缺失單號。"""
-    _cctv_gate(request)
+    _cctv_finding_gate(request, db, finding_id)
     ctx = cctv_hazards.report_context(db, finding_id)
     if ctx is None:
         raise HTTPException(status_code=404, detail="查無此項目，或該截圖已重新判讀")
@@ -1173,23 +1276,37 @@ def cctv_hazards_report(finding_id: int, request: Request, db: Session = Depends
 
 
 @app.get("/api/cctv-hazards/checks")
-def cctv_hazards_checks(request: Request, site_id: Optional[int] = None,
+def cctv_hazards_checks(request: Request, site_id: Optional[int] = None, site: Optional[str] = None,
                         db: Session = Depends(get_db), user=Depends(need_login)):
-    """缺失清單「監視器初判・待查核」：待查核（與看板同一份）＋今日已處理。"""
-    _cctv_gate(request)
-    a = cctv_hazards.alerts(db, site_id=site_id, min_severity=2)
-    return {"site_code": a["site_code"], "pending": a["items"],
-            "suppressed": a["suppressed"],
-            "handled": cctv_hazards.handled_today(db, site_id=site_id),
-            "can_dismiss": user.get("role") in cctv_hazards.CHECK_ROLES and _is_cctv_site_writer(db, user)}
+    """缺失清單「監視器初判・待查核」：待查核（與看板同一份）＋今日已處理。
+    沒指定工地時，看得到的每個監視器工地都列（每個工務所各自的待查核）。"""
+    if site_id is None and not site:
+        codes = [_cctv_gate(request, c) for c in _cctv_sites_for(request)] or [_cctv_gate(request)]
+    else:
+        code = _cctv_board_site(request, db, site, site_id)
+        codes = [code] if code else []
+    pending, handled, suppressed = [], [], 0
+    for code in codes:
+        a = cctv_hazards.alerts(db, site_id=site_id, min_severity=2, site=code)
+        pending += [dict(x, site_code=code) for x in a["items"]]
+        suppressed += a["suppressed"]
+        handled += [dict(x, site_code=code) for x in cctv_hazards.handled_today(db, site_id=site_id, site=code)]
+    # 多個工地串起來後要重排：首頁取第一項當 KPI、只列前幾項，別的工地的高危害不能排在後面
+    pending.sort(key=lambda x: (-x["severity"], x["taken_date"], x["taken_at"]))
+    return {"site_code": codes[0] if len(codes) == 1 else None, "site_codes": codes,
+            "pending": pending, "suppressed": suppressed, "handled": handled,
+            # 每個工地各自判斷（前端依項目的 site_code 決定要不要顯示排除鈕）
+            "can_dismiss_sites": [c for c in codes if user.get("role") in cctv_hazards.CHECK_ROLES
+                                  and _is_cctv_site_writer(db, user, c)],
+            "can_dismiss": user.get("role") in cctv_hazards.CHECK_ROLES
+            and any(_is_cctv_site_writer(db, user, c) for c in codes)}
 
 
 @app.post("/api/cctv-hazards/finding/{finding_id}/confirm")
 def cctv_hazards_confirm(finding_id: int, request: Request, payload: dict = Body(...),
                          db: Session = Depends(get_db), user=Depends(need_login)):
     """現場確認屬實：開立正式缺失（地端，source=cctv）。"""
-    _cctv_gate(request)
-    _cctv_site_writer(db, user)
+    _cctv_site_writer(db, user, _cctv_finding_gate(request, db, finding_id))
     try:
         fd = cctv_hazards.confirm(db, finding_id, payload, user)
     except LookupError as e:
@@ -1203,10 +1320,10 @@ def cctv_hazards_confirm(finding_id: int, request: Request, payload: dict = Body
 def cctv_hazards_dismiss(finding_id: int, request: Request, payload: dict = Body(...),
                          db: Session = Depends(get_db), user=Depends(need_login)):
     """誤判或現場已排除：記錄原因，不開缺失。比照缺失覆驗，限職安人員或主管。"""
-    _cctv_gate(request)
+    code = _cctv_finding_gate(request, db, finding_id)
     if user.get("role") not in cctv_hazards.CHECK_ROLES:
         raise HTTPException(status_code=403, detail="僅職安人員或主管可以排除")
-    _cctv_site_writer(db, user)
+    _cctv_site_writer(db, user, code)
     try:
         cctv_hazards.dismiss(db, finding_id, payload, user)
     except LookupError as e:
@@ -1241,15 +1358,18 @@ def cctv_hazards_library(request: Request, date_from: Optional[str] = None,
                          date_to: Optional[str] = None, camera: Optional[str] = None,
                          category: Optional[str] = None, sev: int = 1,
                          status: Optional[str] = None, active: Optional[str] = None,
-                         q: Optional[str] = None,
+                         q: Optional[str] = None, site: Optional[str] = None,
                          sort: str = "recent", limit: int = 60, offset: int = 0,
                          db: Session = Depends(get_db)):
-    """危害資料庫：累積的判讀依「同一處」整理（期間總覽＋各處清單）。規則見 cctv_library。"""
-    _cctv_gate(request)
-    return cctv_library.library(
+    """危害資料庫：累積的判讀依「同一處」整理（期間總覽＋各處清單）。規則見 cctv_library。
+    site＝哪個工地的監視器（每個工務所各一份資料庫）。"""
+    code = _cctv_gate(request, site)
+    out = cctv_library.library(
         db, **_library_filters(date_from, date_to, camera, category, sev, status, active, q),
         sort=sort, limit=max(1, min(limit, 200)), offset=max(0, offset),
-        full=_logged_in(request))
+        full=_logged_in(request), site=code)
+    out["sites"] = _cctv_sites_for(request)
+    return out
 
 
 @app.get("/api/cctv-hazards/library.csv")
@@ -1257,16 +1377,16 @@ def cctv_hazards_library_csv(request: Request, date_from: Optional[str] = None,
                              date_to: Optional[str] = None, camera: Optional[str] = None,
                              category: Optional[str] = None, sev: int = 1,
                              status: Optional[str] = None, active: Optional[str] = None,
-                             q: Optional[str] = None,
+                             q: Optional[str] = None, site: Optional[str] = None,
                              db: Session = Depends(get_db), user=Depends(need_login)):
     """危害資料庫明細匯出（一次看到一列，含查核人與說明，所以要登入）。"""
-    _cctv_gate(request)
+    code = _cctv_gate(request, site)
     from .worklog_api import _csv_response
     f = _library_filters(date_from, date_to, camera, category, sev, status, active, q)
     tag = f"{f['date_from'] or '起'}_{f['date_to'] or date.today()}"
     return _csv_response(f"監視器危害資料庫_{tag}.csv",
                          f"cctv_hazard_library_{f['date_from'] or 'all'}_{f['date_to'] or date.today()}.csv",
-                         cctv_library.CSV_HEADER, cctv_library.csv_rows(db, **f))
+                         cctv_library.CSV_HEADER, cctv_library.csv_rows(db, **f, site=code))
 
 
 def finding_stats(db: Session, site_ids=None) -> dict:
@@ -1373,7 +1493,13 @@ def today_feed(db: Session = Depends(get_db), user=Depends(need_login)):
             add(f.fixed_at, "fixed", "neutral", f"回報改善 {no}・{what}", "/static/findings.html?status=fixed")
         add(f.verified_at, "verified", "ok", f"複驗結案 {no}・{what}", "/static/findings.html?status=closed")
 
-    if cctv.snap_configured() and site_scope.sees_project(db, user):
+    try:
+        _cs = cctv.snap_site_codes() if cctv.snap_configured() else []
+    except Exception as e:                              # noqa: BLE001
+        print(f"[cctv] CCTV_SNAP_SOURCES 讀不出來，今日動態略過監視器：{str(e)[:160]}")
+        _cs = []
+    cctv_sites = [c for c in _cs if site_scope.sees_project(db, user, code=c)]
+    if cctv_sites:
         sevname = {3: "高", 2: "中"}
         # 每張截圖只算第一次判讀：判讀規則改版會把近 7 天的截圖整批重判，不能每次都冒出一堆「今天的初判」
         first = (db.query(CctvHazardReview.snapshot_id, func.min(CctvHazardReview.id).label("rid"))
@@ -1382,7 +1508,8 @@ def today_feed(db: Session = Depends(get_db), user=Depends(need_login)):
              .join(first, first.c.rid == CctvHazardReview.id)
              .join(CctvSnapshot, CctvSnapshot.id == CctvHazardReview.snapshot_id)
              .filter(CctvHazardReview.reviewed_at >= lo, CctvHazardReview.reviewed_at < hi,
-                     CctvHazardReview.risk_level >= 2)
+                     CctvHazardReview.risk_level >= 2,
+                     CctvSnapshot.site_code.in_(cctv_sites))
              .order_by(CctvHazardReview.reviewed_at.desc()).limit(60))
         reviews = q.all()
         cats = {}
@@ -1396,11 +1523,16 @@ def today_feed(db: Session = Depends(get_db), user=Depends(need_login)):
             shot = sn.taken_at.strftime("%H:%M") if sn.taken_at >= lo else sn.taken_at.strftime("%m/%d %H:%M")
             add(rv.reviewed_at, "cctv", "critical" if rv.risk_level >= 3 else "warn",
                 f"監視器初判 {sn.camera_label or sn.camera}（{shot} 拍）：{sevname.get(rv.risk_level, '')}"
-                f"・{'、'.join(sorted(cats.get(rv.id, ()))) or '危害'}", f"/static/cctv-hazards.html?snap={sn.id}")
+                f"・{'、'.join(sorted(cats.get(rv.id, ()))) or '危害'}", f"/static/cctv-hazards.html?snap={sn.id}&site={quote(sn.site_code or '')}")
         # 確認屬實會開立缺失，上面「開立監視器缺失」已經列了，這裡只列排除（同一個動作不列兩次）
+        # 排除也只列看得到的工地（查核記在初判項目上，回推到截圖的工地）
         for c in (db.query(CctvHazardCheck)
+                  .join(CctvHazardFinding, CctvHazardFinding.id == CctvHazardCheck.cctv_finding_id)
+                  .join(CctvHazardReview, CctvHazardReview.id == CctvHazardFinding.review_id)
+                  .join(CctvSnapshot, CctvSnapshot.id == CctvHazardReview.snapshot_id)
                   .filter(CctvHazardCheck.checked_at >= lo, CctvHazardCheck.checked_at < hi,
-                          CctvHazardCheck.status != "confirmed")
+                          CctvHazardCheck.status != "confirmed",
+                          CctvSnapshot.site_code.in_(cctv_sites))
                   .order_by(CctvHazardCheck.checked_at.desc()).limit(60)):
             add(c.checked_at, "check", "neutral", "監視器查核：排除一項初判", "/static/findings.html#cc")
 
@@ -1743,11 +1875,32 @@ def branding(request: Request):
     cctv_hazards 依登入者：監視器是工務所共用，別的工地的人不顯示監視器入口（site_scope）。"""
     out = {**BRANDING, "logo": all(os.path.isfile(os.path.join(BRAND_DIR, f))
                                    for f in BRAND_FILES.values())}
-    user = current_user(request)
-    if out.get("cctv_hazards") and user and user.get("role") != site_scope.ADMIN:
-        with SessionLocal() as db:
-            out["cctv_hazards"] = site_scope.sees_project(db, user)
+    if out.get("cctv_hazards"):
+        # 這個人看得到的監視器工地（每個工務所各一組；多於一個時監視器頁顯示工地切換）。
+        # 設定寫錯時當作沒有監視器：每頁都要品牌設定，不能整站失敗
+        out["cctv_sites"] = _cctv_sites_for(request, safe=True)
+        out["cctv_hazards"] = bool(out["cctv_sites"])
+    out["projects"] = _projects_for(request)
     return out
+
+
+def _projects_for(request: Request) -> list:
+    """品牌設定裡的工務所清單只給看得到的：管理員與內網免登入牆面全部，其他人只有自己的工務所，
+    未登入（登入頁）不給——不讓人從這支不用登入的 API 列出別的工務所有哪些工地。"""
+    allp = projects.public()
+    user = current_user(request)
+    if not allp:
+        return allp
+    if not user:
+        return allp if PUBLIC_DASHBOARD else []
+    with SessionLocal() as db:
+        # name＝主場站的工地名稱（首頁的工務所切換顯示用）
+        names = {s.code: s.name for s in db.query(Site).filter(Site.code.in_([g["primary"] for g in allp]))}
+        allp = [{**g, "name": names.get(g["primary"]) or g["primary"]} for g in allp]
+        # 管理員一律列全部（切換工務所要用），不受目前選的工務所影響
+        if user.get("role") == site_scope.ADMIN:
+            return allp
+        return [g for g in allp if site_scope.sees_project(db, user, code=g["primary"])]
 
 
 @app.get("/health")

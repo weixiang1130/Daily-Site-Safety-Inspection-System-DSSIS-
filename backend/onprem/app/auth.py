@@ -301,9 +301,24 @@ def user_for_ad_account(account: str):
         db.close()
 
 
+VIEW_PROJECT_COOKIE = "sops_project"
+
+
 def current_user(request: Request):
-    """回傳目前登入者（dict），未登入回 None。"""
-    return request.session.get("user")
+    """回傳目前登入者（dict），未登入回 None。
+
+    管理員可以在首頁選「現在看哪個工務所」（2026-12-16，長官在兩個工務所之間切換）：
+    選擇存在瀏覽器 cookie（頁面、圖片、PDF、CSV 下載都會自動帶上），這裡讀進來放在
+    view_project，site_scope 據此把管理員當成那個工務所的人。值不是設定裡的工務所（或「全部」）
+    就當沒選＝不限工地。只影響看的範圍，不改角色；回傳的是副本，不動登入資料本身。"""
+    user = request.session.get("user")
+    if user and user.get("role") == "admin":
+        vp = (request.cookies.get(VIEW_PROJECT_COOKIE) or "").strip()
+        if vp:
+            from . import projects
+            if vp in projects.primaries():
+                return {**user, "view_project": vp}
+    return user
 
 
 def require_role(user, *roles) -> bool:

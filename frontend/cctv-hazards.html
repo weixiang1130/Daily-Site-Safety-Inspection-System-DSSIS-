@@ -186,7 +186,7 @@ async function load() {
   const day = document.getElementById('day').value;
   let d;
   try {
-    d = await API.get('/api/cctv-hazards?day=' + encodeURIComponent(day));
+    d = await API.get(withCctvSite('/api/cctv-hazards?day=' + encodeURIComponent(day)));
   } catch (e) {
     document.getElementById('status').textContent = '載入失敗：' + e.message;
     return;
@@ -262,7 +262,12 @@ function closeModal() {
   const m = document.getElementById('modal');
   if (m.classList.contains('hidden')) return;
   m.classList.add('hidden');
-  if (new URLSearchParams(location.search).has('snap')) history.replaceState(null, '', location.pathname);
+  // 只拿掉 snap：?site= 要留著，否則下次自動重載會換回看得到的第一個工地
+  const q = new URLSearchParams(location.search);
+  if (q.has('snap')) {
+    q.delete('snap');
+    history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : ''));
+  }
   if (lastFocus && lastFocus.focus) lastFocus.focus();
 }
 
@@ -312,6 +317,7 @@ document.addEventListener('keydown', ev => {
 
 (async () => {
   renderBrand('system_name');
+  cctvSiteSwitch(document.getElementById('day').closest('label'));
   const dayEl = document.getElementById('day');
   dayEl.value = today();
   // 停在「今天」的畫面跨日時自動換到新的一天（牆上的機器不會有人去換日期）；

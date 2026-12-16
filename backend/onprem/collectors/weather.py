@@ -15,6 +15,11 @@
     WEATHER_API_PASS      密碼
     WEATHER_SITE_MAP      測站 mac 對應工地代碼的 JSON，例如 {"AAAA":"BD04"}
     WEATHER_INTERVAL      每輪間隔秒數，預設 900（15 分鐘）
+    WEATHER_SOURCES       （選用）其他工務所的測站在另一個平台帳號時才設，JSON 陣列：
+                          [{"url":"http://主機:埠","user":"帳號","password":"密碼",
+                            "site_map":{"測站mac":"BD10"}}]
+                          上面三個 WEATHER_API_* 是第一個帳號；同一個帳號的測站只要加進
+                          WEATHER_SITE_MAP 就好，不必設這個。
 
 用法（在 backend/onprem 目錄下執行）：
 
@@ -32,7 +37,7 @@ import re
 import sys
 import time
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Optional
 from urllib.parse import unquote, urlencode
 
 try:
@@ -122,13 +127,48 @@ def post(base: str, cmd: str, body: str) -> str:
     return r.text
 
 
-def login(base: str) -> str:
+def accounts() -> List[dict]:
+    """平台帳號清單：[{base, user, password, site_map}]。第一個＝WEATHER_API_*＋WEATHER_SITE_MAP，
+    其他在 WEATHER_SOURCES（各帳號自己的測站對應）。格式錯的那一筆略過、記一行（不印帳密）。"""
+    out = []
+    try:
+        global_map = json.loads(env("WEATHER_SITE_MAP") or "{}")
+    except json.JSONDecodeError:
+        log("WEATHER_SITE_MAP 格式錯誤，測站將無法對應工地")
+        global_map = {}
+    base = (env("WEATHER_API_URL") or "").rstrip("/")
+    if base:
+        out.append({"base": base, "user": env("WEATHER_API_USER"),
+                    "password": env("WEATHER_API_PASS"), "site_map": global_map})
+    raw = env("WEATHER_SOURCES") or ""
+    if raw.strip():
+        try:
+            extra = json.loads(raw)
+            if not isinstance(extra, list):
+                raise ValueError
+        except ValueError:
+            log("WEATHER_SOURCES 格式錯誤（應為 JSON 陣列），其他帳號的測站本輪略過")
+            extra = []
+        for i, a in enumerate(extra, 1):
+            if not isinstance(a, dict) or not str(a.get("url") or "").strip():
+                log(f"WEATHER_SOURCES 第 {i} 筆缺 url，略過")
+                continue
+            sm = a.get("site_map") if isinstance(a.get("site_map"), dict) else {}
+            out.append({"base": str(a["url"]).strip().rstrip("/"), "user": str(a.get("user") or ""),
+                        "password": str(a.get("password") or ""), "site_map": {**global_map, **sm},
+                        "own_map": sm})
+    return out
+
+
+def login(base: str, user: Optional[str] = None, password: Optional[str] = None) -> str:
     """登入取得 session（UserIdx）。
 
     帳密不是分開的欄位，而是合併後 base64：key = base64(帳號 + SOH + 密碼)，
-    與 channel 參數用的是同一個 SOH 分隔字元。
+    與 channel 參數用的是同一個 SOH 分隔字元。user／password 不給＝第一個帳號（WEATHER_API_*）。
     """
-    raw = f"{env('WEATHER_API_USER')}{SEP}{env('WEATHER_API_PASS')}"
+    if user is None:
+        user, password = env("WEATHER_API_USER"), env("WEATHER_API_PASS")
+    raw = f"{user}{SEP}{password}"
     key = base64.b64encode(raw.encode("utf-8")).decode("ascii")
     # 手動組字串：用 urlencode 會把尾端的 "=" 編成 %3D，平台不解碼，直接回 ErrUser
     text = post(base, "Login", f"key={key}&val={random.random()}")
@@ -246,17 +286,24 @@ def derive_metrics(readings: List[dict]) -> List[dict]:
 
 
 def poll_once() -> str:
-    base = env("WEATHER_API_URL").rstrip("/")
-    if not base:
+    accts = accounts()
+    if not accts:
         return "未設定 WEATHER_API_URL，已跳過"
+    if len(accts) == 1:
+        return _poll_account(accts[0])
+    out = []
+    for i, a in enumerate(accts, 1):
+        try:
+            out.append(f"帳號{i}：{_poll_account(a)}")
+        except Exception as e:                          # noqa: BLE001
+            # 一個平台帳號失敗（密碼過期、平台掛了）不影響其他工務所的測站
+            out.append(f"帳號{i}：本輪失敗 {e}")
+    return "；".join(out)
 
-    try:
-        site_map = json.loads(env("WEATHER_SITE_MAP") or "{}")
-    except json.JSONDecodeError:
-        log("WEATHER_SITE_MAP 格式錯誤，測站將無法對應工地")
-        site_map = {}
 
-    uid = login(base)
+def _poll_account(acct: dict) -> str:
+    base, site_map = acct["base"], acct["site_map"]
+    uid = login(base, acct["user"], acct["password"])
     stations = online_stations(base, uid)
     log(f"在線測站 {len(stations)} 台")
 

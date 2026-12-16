@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .envfile import env
 
@@ -56,7 +56,14 @@ def fetch_jpeg(base_url: str, channel: int, user: str, password: str,
 # 判讀工具 tools/cctv_review.py 與 app/cctv_hazards.py 共用這一份解析。
 # ---------------------------------------------------------------------------
 def snap_site_code() -> str:
-    return env("CCTV_SNAP_SITE") or env("PRIMARY_SITE_CODE") or "SITE"
+    """第一個工務所的監視器工地（CCTV_SNAP_SITE，不設＝主場站）。畫面設定沒寫 site 的都算這裡。"""
+    from . import projects
+    return env("CCTV_SNAP_SITE") or projects.first_primary() or "SITE"
+
+
+def snap_site_codes() -> List[str]:
+    """有設定截圖畫面的工地，依設定順序（2026-12-16 起每個工務所可各有自己的 NVR）。"""
+    return list(dict.fromkeys(s["site"] for s in snap_sources()))
 
 
 def snap_configured() -> bool:
@@ -64,16 +71,30 @@ def snap_configured() -> bool:
     return bool(env("CCTV_SNAP_SOURCES"))
 
 
-def snap_sources() -> List[dict]:
+def snap_sources(site: Optional[str] = None) -> List[dict]:
     """解析 CCTV_SNAP_SOURCES。格式錯直接丟例外——默默當成沒設定的話，
-    排程每 10 分鐘空轉、一張圖都沒有，卻沒有任何錯誤訊息。"""
+    排程每 10 分鐘空轉、一張圖都沒有，卻沒有任何錯誤訊息。
+
+    每台 NVR 可寫 "site"（工地代碼）標明是哪個工務所的；不寫＝snap_site_code()。
+    site＝只取這個工地的 NVR。畫面代號（主機名-頻道）全部 NVR 不可重複：
+    即時畫面、判讀、待查核都用它當鍵，重複的話會把別的工地的畫面接過來。"""
     raw = env("CCTV_SNAP_SOURCES")
     if not raw:
         return []
-    out = []
+    out, seen = [], set()
+    default_site = snap_site_code()
     for s in json.loads(raw):
+        name = str(s["name"])
+        # 同一台 NVR 可以拆成幾筆寫（頻道不同）；不可重複的是畫面代號
+        cams = {f"{name}-{int(c)}" for c in s["channels"]}
+        dup = cams & seen
+        if dup:
+            raise ValueError(f"CCTV_SNAP_SOURCES 的畫面 {'、'.join(sorted(dup))} 重複："
+                             "主機名-頻道 在全部 NVR 之間要唯一（不同工地也一樣）")
+        seen |= cams
         out.append({
-            "name": str(s["name"]),
+            "name": name,
+            "site": str(s.get("site") or default_site).strip(),
             "url": s["url"],
             "user": s.get("user") or env("CAM_USER"),
             "password": s.get("password") or env("CAM_PASS"),
@@ -81,13 +102,20 @@ def snap_sources() -> List[dict]:
             # 截斷到資料表欄位長度（cctv_snapshots.camera_label 是 64 字）
             "labels": {int(k): str(v)[:64] for k, v in (s.get("labels") or {}).items()},
         })
+    if site is not None:
+        out = [s for s in out if s["site"] == site]
     return out
 
 
-def snap_cameras() -> List[dict]:
-    """設定中的畫面清單（不含網址帳密），依設定順序：[{camera, label}]。"""
-    return [{"camera": f"{s['name']}-{ch}", "label": s["labels"].get(ch)}
-            for s in snap_sources() for ch in s["channels"]]
+def snap_cameras(site: Optional[str] = None) -> List[dict]:
+    """設定中的畫面清單（不含網址帳密），依設定順序：[{camera, label, site}]。site＝只列這個工地的。"""
+    return [{"camera": f"{s['name']}-{ch}", "label": s["labels"].get(ch), "site": s["site"]}
+            for s in snap_sources(site) for ch in s["channels"]]
+
+
+def camera_site(camera: str) -> Optional[str]:
+    """畫面代號屬於哪個工地；不在設定內回 None。"""
+    return next((c["site"] for c in snap_cameras() if c["camera"] == camera), None)
 
 
 # ---------------------------------------------------------------------------

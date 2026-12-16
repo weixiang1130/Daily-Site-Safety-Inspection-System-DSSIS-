@@ -167,14 +167,14 @@ function overlay() {
       ? fs.slice(0, focused ? 6 : 2).map((f, i) => `${i + 1}【${f.severity_label}】${f.category}：${f.description}`).join('　')
       : (c.usable === false ? '' : '未見明顯危害');
     acts.innerHTML = todoLink + (fs.length
-      ? `<a class="act s${fs[0].severity}" href="/static/cctv-hazards.html?snap=${c.snapshot_id}">看標示 ${fs.length} 項 ›</a>` : '');
+      ? `<a class="act s${fs[0].severity}" href="${withCctvSite(`/static/cctv-hazards.html?snap=${c.snapshot_id}`)}">看標示 ${fs.length} 項 ›</a>` : '');
   }
   const n = (ALERTS.items || []).length;
   document.getElementById('status').textContent = n ? `待查核 ${n} 項` : '目前沒有待查核';
 }
 
 async function loadAlerts() {
-  try { ALERTS = await API.get('/api/cctv-hazards/alerts'); overlay(); }
+  try { ALERTS = await API.get(withCctvSite('/api/cctv-hazards/alerts')); overlay(); }
   catch (e) { document.getElementById('status').textContent = '判讀結果讀取失敗：' + e.message; }
 }
 
@@ -197,9 +197,10 @@ addEventListener('resize', fitGrid);
 
 (async () => {
   renderBrand('system_name');
+  cctvSiteSwitch(document.querySelector('h1'));
   const grid = document.getElementById('grid');
   let cams;
-  try { cams = (await API.get('/api/cctv/live-cameras')).cameras; } catch (e) {
+  try { cams = (await API.get(withCctvSite('/api/cctv/live-cameras'))).cameras; } catch (e) {
     grid.innerHTML = `<p style="padding:20px">載入失敗：${esc(e.message)}</p>`; return;
   }
   if (!cams.length) { grid.innerHTML = '<p style="padding:20px">尚未設定監視器畫面。</p>'; return; }

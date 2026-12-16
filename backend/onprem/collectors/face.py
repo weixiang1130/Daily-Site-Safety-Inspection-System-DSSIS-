@@ -31,6 +31,11 @@
                       門名分不出棟別時，用 {"*":"BD04"} 把所有門一律加總到
                       該工地。
     FACE_INTERVAL     每輪間隔秒數，預設 300
+    FACE_SOURCES      （選用）其他工務所各有一台裝置時，JSON 陣列：
+                      [{"url":"http://主機","site_map":{"*":"BD10"}}]
+                      FACE_URL＋FACE_SITE_MAP 是第一台；每台的門名對應各自寫。
+    FACE_MOA_*        （選用）用 mOA 雲考勤系統當門禁的工務所，見 collectors/face_moa.py；
+                      本程式每輪順便呼叫，彼此失敗互不影響。
 
 用法（在 backend/onprem 目錄下執行）
 ------------------------------------
@@ -48,7 +53,7 @@ import json
 import sys
 import time
 from datetime import datetime
-from typing import Dict
+from typing import Dict, Optional
 
 try:
     import requests
@@ -69,9 +74,29 @@ def as_int(v) -> int:
         return 0
 
 
-def fetch_gates() -> list:
+def devices() -> list:
+    """[(url, site_map JSON 字串)]：第一台＝FACE_URL＋FACE_SITE_MAP，其他在 FACE_SOURCES。"""
+    out = []
+    if env("FACE_URL"):
+        out.append((env("FACE_URL"), env("FACE_SITE_MAP") or "{}"))
+    raw = env("FACE_SOURCES") or ""
+    if raw.strip():
+        try:
+            extra = json.loads(raw)
+            if not isinstance(extra, list):
+                raise ValueError
+        except ValueError:
+            log("FACE_SOURCES 格式錯誤（應為 JSON 陣列），其他裝置本輪略過")
+            extra = []
+        for d in extra:
+            if isinstance(d, dict) and str(d.get("url") or "").strip():
+                out.append((str(d["url"]).strip(), json.dumps(d.get("site_map") or {}, ensure_ascii=False)))
+    return out
+
+
+def fetch_gates(base: Optional[str] = None) -> list:
     """取回各門的彙總人次。回傳 [{pname, inCount, outCount, presenceCount}, ...]。"""
-    base = env("FACE_URL").rstrip("/")
+    base = (base or env("FACE_URL")).rstrip("/")
     r = requests.get(f"{base}/admin/list", timeout=TIMEOUT)
     r.raise_for_status()
     body = r.json()
@@ -81,14 +106,36 @@ def fetch_gates() -> list:
 
 
 def poll_once() -> str:
-    if not env("FACE_URL"):
+    from . import face_moa
+    devs = devices()
+    moa = face_moa.configured()
+    if not devs and not moa:
         return "未設定 FACE_URL，已跳過"
+    if len(devs) == 1 and not moa:
+        return _poll_device(*devs[0])
+    out = []
+    for i, (url, sm) in enumerate(devs, 1):
+        try:
+            out.append(f"裝置{i}：{_poll_device(url, sm)}")
+        except Exception as e:                          # noqa: BLE001
+            # 錯誤訊息可能含位址：只留型別與前段，一台失敗不影響其他工務所
+            out.append(f"裝置{i}：本輪失敗 {type(e).__name__}")
+    if moa:
+        # 考勤系統的門禁紀錄（collectors/face_moa.py）：自己算人數，失敗不影響上面的裝置
+        try:
+            out.append(f"考勤門禁：{face_moa.poll_once()}")
+        except Exception as e:                          # noqa: BLE001
+            out.append(f"考勤門禁：本輪失敗 {type(e).__name__}")
+    return "；".join(out)
+
+
+def _poll_device(url: str, site_map_raw: str) -> str:
     try:
-        site_map = json.loads(env("FACE_SITE_MAP") or "{}")
+        site_map = json.loads(site_map_raw or "{}")
     except json.JSONDecodeError:
         return "FACE_SITE_MAP 格式錯誤，未執行"
 
-    gates = fetch_gates()
+    gates = fetch_gates(url)
     if not gates:
         return "裝置未回傳任何門的資料"
 
@@ -168,7 +215,8 @@ def main() -> None:
         try:
             log(poll_once())
         except Exception as e:                          # noqa: BLE001
-            log(f"本輪失敗：{e}")
+            # 連線錯誤的訊息含主機位址：只記型別
+            log(f"本輪失敗：{type(e).__name__}")
         if not loop:
             return
         time.sleep(interval)

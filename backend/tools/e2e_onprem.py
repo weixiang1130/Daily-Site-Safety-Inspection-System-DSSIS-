@@ -580,7 +580,8 @@ def s04_inspection_void():
     d = call("GET", f"/api/sign/inspection/{iid}").data
     ok("巡檢 5 格、檢查人員帶姓名", lambda: len(arr(g(d, "slots"))) == 5 and g(d, "slots", 0, "name") == "林小美",
        lambda: g(d, "slots"))
-    r = call("GET", f"/api/records?q={quote('開口')}")
+    # 檢查日寫死在 2026-10-30，查詢預設只看近 30 天：帶起日，測試不會隨時間過期
+    r = call("GET", f"/api/records?q={quote('開口')}&from=2026-10-01")
     ok("查詢看得到簽核中", lambda: some(r.data["rows"], lambda x: x["id"] == iid and x["status"] == "signing"), r.data)
     r = call("POST", f"/api/sign/inspection/{iid}/void", {})
     ok("作廢", lambda: r.status == 200, r)
@@ -1464,12 +1465,189 @@ def s19_site_scope():
     S = ADMIN
 
 
+def s20_projects():
+    """多個工務所各自獨立（2026-12-16 拆出第二個工務所）：第二個工務所的人看不到第一個的出工、看板、
+    監視器截圖與畫面，反之亦然；管理員兩邊都看得到。
+
+    測試站要另外設定（沒設就整段略過）：
+      PROJECTS={"E2E-P2":{}}
+      CCTV_SNAP_SOURCES 再加一台 {"name":"U","site":"E2E-P2","url":"http://127.0.0.1:9","channels":[1]}
+      並以環境變數 E2E_PROJECT2=E2E-P2 告訴這支程式。"""
+    global S
+    p2 = os.environ.get("E2E_PROJECT2", "").strip()
+    name = "工務所：第二個工務所與第一個雙向互不外洩"
+    if not p2:
+        skip(name, "沒設 E2E_PROJECT2（測試站要另設 PROJECTS 與標 site 的監視器）")
+        return
+    S = ADMIN
+    site = CTX["site"]
+    ex("IF NOT EXISTS (SELECT 1 FROM sites WHERE code=?) "
+       "INSERT INTO sites (code, name, active, sort_order) VALUES (?, N'測試第二工務所', 1, 997)", p2, p2)
+    ex("UPDATE sites SET active=1 WHERE code=?", p2)
+    p2site = q1("SELECT id FROM sites WHERE code=?", p2)["id"]
+    first = test_user("proj1", "第一工務所的人", "safety", site)
+    second = test_user("proj2", "第二工務所的人", "safety", p2site)
+
+    def as_(sess, method, p, body=None):
+        return raw_call(method, p, body, sess=sess)
+
+    today = date.today()
+    for code, vendor in (("BD04", "E2E甲工務所廠商"), (p2, "E2E乙工務所廠商")):
+        ex("INSERT INTO work_logs (report_date, building, vendor, headcount, site_code, fetched_at) "
+           "VALUES (?, NULL, ?, 5, ?, ?)", today, vendor, code, datetime.now())
+    board = lambda sess, sid: json.dumps(as_(sess, "GET", f"/api/board-data/{sid}").data, ensure_ascii=False)  # noqa: E731
+    ok("工務所：看板出工只帶自己工務所的",
+       lambda: "E2E甲工務所廠商" in board(first, site) and "E2E乙工務所廠商" not in board(first, site)
+       and "E2E乙工務所廠商" in board(second, p2site) and "E2E甲工務所廠商" not in board(second, p2site),
+       lambda: (board(second, p2site)[:300],))
+    ok("工務所：別的工務所的看板、工地清單開不了",
+       lambda: as_(second, "GET", f"/api/board-data/{site}").status == 404
+       and as_(first, "GET", f"/api/board-data/{p2site}").status == 404
+       and [x["id"] for x in as_(second, "GET", "/api/sites").data] == [p2site]
+       and site not in [x["id"] for x in as_(second, "GET", "/api/sites").data])
+
+    # 兩個工地各一張截圖（檔案放在 cctv/<工地>/<日期>/）
+    day = today.isoformat()
+    with open(CTX["fixtures"][0][3], "rb") as f:
+        jpg = f.read()
+    snap = {}
+    for code, cam in (("BD04", "T-1"), (p2, "U-1")):
+        rel = f"cctv/{code}/{day}/e2e_proj_{cam}.jpg"
+        full = os.path.join(UPLOAD_TEST, *rel.split("/"))
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as f:
+            f.write(jpg)
+        ex("INSERT INTO cctv_snapshots (site_code, camera, camera_label, slot, taken_at, file_path, created_at) "
+           "VALUES (?, ?, NULL, 0, ?, ?, ?)", code, cam, datetime.now(), rel, datetime.now())
+        snap[code] = (q1("SELECT MAX(id) AS id FROM cctv_snapshots")["id"], "/uploads/" + rel)
+    st = lambda sess, p: as_(sess, "GET", p).status  # noqa: E731
+    ok("工務所：監視器工地清單只有自己的、管理員兩個都有",
+       lambda: as_(second, "GET", "/api/branding").data.get("cctv_sites") == [p2]
+       and as_(first, "GET", "/api/branding").data.get("cctv_sites") == ["BD04"]
+       and {"BD04", p2} <= set(as_(ADMIN, "GET", "/api/branding").data.get("cctv_sites") or [])
+       and len(as_(ADMIN, "GET", "/api/branding").data.get("projects") or []) >= 2,
+       lambda: as_(second, "GET", "/api/branding").data.get("cctv_sites"))
+    ok("工務所：截圖、截圖檔只開得了自己工務所的",
+       lambda: st(second, f"/api/cctv-hazards/image/{snap[p2][0]}") == 200
+       and st(second, f"/api/cctv-hazards/image/{snap['BD04'][0]}") == 404
+       and st(first, f"/api/cctv-hazards/image/{snap['BD04'][0]}") == 200
+       and st(first, f"/api/cctv-hazards/image/{snap[p2][0]}") == 404
+       and st(second, f"/api/cctv-hazards/snapshot/{snap['BD04'][0]}") == 404
+       and st(second, snap[p2][1]) == 200 and st(second, snap["BD04"][1]) == 404
+       and st(first, snap["BD04"][1]) == 200 and st(first, snap[p2][1]) == 404,
+       lambda: (st(second, f"/api/cctv-hazards/image/{snap[p2][0]}"), st(second, snap[p2][1]),
+                st(first, snap[p2][1])))
+    ok("工務所：即時畫面、監視器頁、危害資料庫依工地分開",
+       lambda: [c["camera"] for c in as_(second, "GET", "/api/cctv/live-cameras").data["cameras"]] == ["U-1"]
+       and st(second, "/api/cctv/live-cameras?site=BD04") == 404
+       and st(second, "/api/cctv/live/T-1") == 404
+       and as_(second, "GET", "/api/cctv-hazards").data.get("site_code") == p2
+       and st(second, "/api/cctv-hazards?site=BD04") == 404
+       and st(first, f"/api/cctv-hazards/library?site={p2}") == 404
+       and st(second, f"/api/cctv-hazards/library?site={p2}") == 200
+       and as_(second, "GET", "/api/cctv-hazards/checks").data.get("site_codes") == [p2]
+       and {"BD04", p2} <= set(as_(ADMIN, "GET", "/api/cctv-hazards/checks").data.get("site_codes") or []),
+       lambda: (as_(second, "GET", "/api/cctv/live-cameras").data, st(second, "/api/cctv/live/T-1")))
+
+    # 以初判項目編號進來的路由（單項、查核單、畫框圖、確認屬實、排除）：別的工務所一律 404
+    fids = {}
+    for code in ("BD04", p2):
+        ex("INSERT INTO cctv_hazard_reviews (snapshot_id, prompt_version, reviewer, reviewed_at, usable, risk_level) "
+           "VALUES (?, N'v2', N'排程判讀', ?, 1, 3)", snap[code][0], datetime.now())
+        rid = q1("SELECT MAX(id) AS id FROM cctv_hazard_reviews")["id"]
+        ex("INSERT INTO cctv_hazard_findings (review_id, category, severity, description, box_x, box_y, box_w, box_h) "
+           "VALUES (?, N'墜落', 3, N'e2e工務所隔離', 0.1, 0.1, 0.2, 0.2)", rid)
+        fids[code] = q1("SELECT MAX(id) AS id FROM cctv_hazard_findings")["id"]
+    fa, fb = fids["BD04"], fids[p2]
+    ok("工務所：初判項目、查核單、畫框圖、確認、排除都擋別的工務所",
+       lambda: st(second, f"/api/cctv-hazards/item/{fa}") == 404
+       and st(second, f"/api/cctv-hazards/finding/{fa}/report.pdf") == 404
+       and st(second, f"/api/cctv-hazards/annotated/{snap['BD04'][0]}") == 404
+       and as_(second, "POST", f"/api/cctv-hazards/finding/{fa}/confirm", {}).status == 404
+       and as_(second, "POST", f"/api/cctv-hazards/finding/{fa}/dismiss", {}).status == 404
+       and st(first, f"/api/cctv-hazards/item/{fb}") == 404
+       and st(first, f"/api/cctv-hazards/finding/{fb}/report.pdf") == 404
+       and as_(first, "POST", f"/api/cctv-hazards/finding/{fb}/dismiss", {}).status == 404
+       and st(second, f"/api/cctv-hazards/item/{fb}") == 200
+       and st(first, f"/api/cctv-hazards/item/{fa}") == 200
+       and some(as_(second, "GET", "/api/cctv-hazards/checks").data["pending"], lambda x: x["id"] == fb)
+       and not some(as_(second, "GET", "/api/cctv-hazards/checks").data["pending"], lambda x: x["id"] == fa),
+       lambda: (st(second, f"/api/cctv-hazards/item/{fa}"), st(second, f"/api/cctv-hazards/item/{fb}"),
+                as_(second, "POST", f"/api/cctv-hazards/finding/{fa}/dismiss", {}).status))
+
+    # 2026-12-16 審查後補的：畫面卡片、首頁動態的排除、合併清單排序、品牌設定、404 不洩漏
+    cams = lambda sess: [c["camera"] for c in as_(sess, "GET", "/api/cctv-hazards").data.get("cameras") or []]  # noqa: E731
+    ok("工務所：監視器頁的畫面卡片只有自己工地的畫面",
+       lambda: cams(second) and all(c.startswith("U-") for c in cams(second))
+       and not any(c.startswith("U-") for c in cams(first)),
+       lambda: (cams(second), cams(first)))
+    ok("工務所：品牌設定的工務所清單只有自己的",
+       lambda: [g["primary"] for g in as_(second, "GET", "/api/branding").data.get("projects") or []] == [p2]
+       and p2 not in [g["primary"] for g in as_(first, "GET", "/api/branding").data.get("projects") or []],
+       lambda: (as_(second, "GET", "/api/branding").data.get("projects"),))
+    ok("工務所：別的工務所的項目與不存在的項目回一樣的 404",
+       lambda: as_(second, "GET", f"/api/cctv-hazards/item/{fa}").data
+       == as_(second, "GET", "/api/cctv-hazards/item/999999999").data
+       # 即時畫面的訊息帶畫面代號本身，換掉代號後要一樣
+       and json.dumps(as_(second, "GET", "/api/cctv/live/T-1").data, ensure_ascii=False).replace("T-1", "X")
+       == json.dumps(as_(second, "GET", "/api/cctv/live/NOPE-9").data, ensure_ascii=False).replace("NOPE-9", "X"),
+       lambda: (as_(second, "GET", f"/api/cctv-hazards/item/{fa}").data,
+                as_(second, "GET", "/api/cctv-hazards/item/999999999").data))
+    sev = [x["severity"] for x in as_(ADMIN, "GET", "/api/cctv-hazards/checks").data["pending"]]
+    ok("工務所：管理員的待查核合併後依嚴重度排序", lambda: sev == sorted(sev, reverse=True), lambda: sev)
+    ex("INSERT INTO cctv_hazard_checks (cctv_finding_id, status, note, checker_name, checked_at) "
+       "VALUES (?, 'dismissed', N'e2e工務所排除', N'e2e查核員', ?)", fa, datetime.now())
+    feed = lambda sess: [x["text"] for x in as_(sess, "GET", "/api/today-feed").data["items"]]  # noqa: E731
+    ok("工務所：首頁動態的監視器排除只列自己工務所的",
+       lambda: not any("排除一項初判" in t for t in feed(second)) and any("排除一項初判" in t for t in feed(first)),
+       lambda: [t for t in feed(second) if "監視器" in t])
+
+    # 管理員在首頁切換工務所（cookie sops_project）：選了就只看那個工務所，其他人帶這個 cookie 沒有作用
+    boss = test_user("projboss", "長官", "admin", None)
+
+    def view(code):
+        boss.cookies.set("sops_project", code, path="/")
+        return boss
+    ids = lambda sess: [x["id"] for x in as_(sess, "GET", "/api/sites").data]  # noqa: E731
+    br = lambda sess: as_(sess, "GET", "/api/branding").data  # noqa: E731
+    ok("工務所切換：管理員選第二個工務所就只看那邊（工地、監視器、待查核、看板）",
+       lambda: ids(view(p2)) == [p2site]
+       and br(view(p2)).get("cctv_sites") == [p2]
+       and as_(view(p2), "GET", "/api/cctv-hazards/checks").data.get("site_codes") == [p2]
+       and as_(view(p2), "GET", f"/api/board-data/{site}").status == 404
+       and as_(view(p2), "GET", f"/api/board-data/{p2site}").status == 200
+       and "E2E甲工務所廠商" not in board(view(p2), p2site),
+       lambda: (ids(view(p2)), br(view(p2)).get("cctv_sites")))
+    ok("工務所切換：選第一個工務所就看不到第二個",
+       lambda: p2site not in ids(view("BD04")) and site in ids(view("BD04"))
+       and br(view("BD04")).get("cctv_sites") == ["BD04"]
+       and as_(view("BD04"), "GET", f"/api/board-data/{p2site}").status == 404,
+       lambda: (ids(view("BD04")), br(view("BD04")).get("cctv_sites")))
+    ok("工務所切換：選「全部」或亂填的代碼＝不限",
+       lambda: {site, p2site} <= set(ids(view("ALL"))) and {site, p2site} <= set(ids(view("ZZZ-NOPE")))
+       and {"BD04", p2} <= set(br(view("ALL")).get("cctv_sites") or []),
+       lambda: (ids(view("ALL")), ids(view("ZZZ-NOPE"))))
+    ok("工務所切換：管理員不論選哪個，切換清單都列全部工務所並帶名稱",
+       lambda: {g["primary"] for g in br(view(p2)).get("projects") or []} >= {"BD04", p2}
+       and all(g.get("name") for g in br(view(p2)).get("projects") or []),
+       lambda: br(view(p2)).get("projects"))
+
+    def foreign(sess):
+        sess.cookies.set("sops_project", "BD04", path="/")
+        return sess
+    ok("工務所切換：非管理員帶這個 cookie 也看不到別的工務所",
+       lambda: ids(foreign(second)) == [p2site] and br(foreign(second)).get("cctv_sites") == [p2]
+       and as_(foreign(second), "GET", f"/api/board-data/{site}").status == 404,
+       lambda: (ids(foreign(second)), br(foreign(second)).get("cctv_sites")))
+    S = ADMIN
+
+
 SECTIONS = [s01_login, s02_worklog_push, s03_coordination_signing, s04_inspection_void, s05_legacy_flow,
             s06_learning, s07_worklog_day, s08_edit_coordination, s09_closed_finding_edit, s10_pipeline_audit,
             s11_multi_photo, s12a_pdf_per_revision, s12b_revision_guard, s12c_void_rules, s12d_dispositions,
             s12e_finish_failure, s12f_export_cursor, s12g_query_and_cache, s12h_completed_docs, s12i_misc,
             s13_vendor_hints, s14_sign_permissions, s15_photos_in_pdf, s16_cctv_review, s18_cctv_library,
-            s17_today_feed, s19_site_scope]
+            s17_today_feed, s19_site_scope, s20_projects]
 
 
 def summary(note=""):

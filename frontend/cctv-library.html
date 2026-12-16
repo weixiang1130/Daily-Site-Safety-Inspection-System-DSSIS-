@@ -160,6 +160,7 @@ function params(extra) {
   put('camera', F('fCam').value); put('category', F('fCat').value);
   if (F('fSev').value !== '1') p.set('sev', F('fSev').value);
   put('status', F('fStatus').value); put('active', F('fActive').value); put('q', F('fQ').value.trim());
+  put('site', cctvSite());
   for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
   return p.toString();
 }
@@ -293,7 +294,7 @@ async function openPlace(i, sightingId) {
     <div class="tl">${p.sightings.map(x => `<button type="button" class="s${x.severity} ${x.status} ${x.id === sg.id ? 'on' : ''}"
         data-i="${i}" data-sid="${x.id}" title="${esc(x.taken_at.replace('T', ' '))}・${STATUS[x.status]}">${dt(x.taken_at)}</button>`).join('')}</div>
     ${hidden > 0 ? `<p class="basis">只列最近 ${p.sightings.length} 次，更早的 ${hidden} 次請用「匯出 CSV」。</p>` : ''}
-    <p><a class="rpt" href="/static/cctv-hazards.html?snap=${sg.snapshot_id}" target="_blank" rel="noopener">看這張截圖的全部標示</a>
+    <p><a class="rpt" href="${withCctvSite(`/static/cctv-hazards.html?snap=${sg.snapshot_id}`)}" target="_blank" rel="noopener">看這張截圖的全部標示</a>
       ${LOGGED && f && !c ? `<a class="rpt" href="/api/cctv-hazards/finding/${sg.id}/report.pdf" target="_blank" rel="noopener">產生查核單</a>` : ''}</p>
     <p class="basis">判讀是初判，請以現場確認為準。</p>
     <button class="ghost" type="button" id="mClose">關閉</button>`;
@@ -337,6 +338,7 @@ document.addEventListener('error', ev => {
 
 (async () => {
   renderBrand('system_name');
+  cctvSiteSwitch(document.querySelector('h1'));
   try { LOGGED = !!(await API.get('/api/me')).user; } catch (e) { LOGGED = false; }
   F('csv').classList.toggle('hidden', !LOGGED);
   for (const id of ['fFrom', 'fTo', 'fCam', 'fCat', 'fSev', 'fActive', 'fStatus', 'fSort']) F(id).addEventListener('change', () => load());

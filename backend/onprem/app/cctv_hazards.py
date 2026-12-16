@@ -49,8 +49,24 @@ MATCH_IOU = 0.3                # 兩個框重疊多少算「同一處」
 DISMISS_HOURS = 24             # 排除後多久內，同一處不再列入待查核
 
 
-def _labels() -> Dict[str, Optional[str]]:
-    return {c["camera"]: c["label"] for c in snap_cameras()}
+def snapshot_site(db: Session, snapshot_id: int) -> Optional[str]:
+    """截圖屬於哪個工地（路由用來檢查看的人有沒有權限）。"""
+    row = db.query(CctvSnapshot.site_code).filter(CctvSnapshot.id == snapshot_id).first()
+    return row[0] if row else None
+
+
+def finding_site(db: Session, finding_id: int) -> Optional[str]:
+    """初判項目屬於哪個工地（不管是不是最新判讀；只用來檢查權限）。"""
+    row = (db.query(CctvSnapshot.site_code)
+           .join(CctvHazardReview, CctvHazardReview.snapshot_id == CctvSnapshot.id)
+           .join(CctvHazardFinding, CctvHazardFinding.review_id == CctvHazardReview.id)
+           .filter(CctvHazardFinding.id == finding_id).first())
+    return row[0] if row else None
+
+
+def _labels(site: Optional[str] = None) -> Dict[str, Optional[str]]:
+    """畫面代號 → 位置說明。site＝只列這個工地的畫面（畫面卡片清單一定要帶，否則會列出別的工務所的畫面）。"""
+    return {c["camera"]: c["label"] for c in snap_cameras(site)}
 
 
 def _latest_reviews(db: Session, snap_ids: List[int]) -> Dict[int, CctvHazardReview]:
@@ -109,8 +125,10 @@ def image_path(s: CctvSnapshot) -> Optional[str]:
 # ---------------------------------------------------------------------------
 # 監視器頁
 # ---------------------------------------------------------------------------
-def overview(db: Session, day: date, expected: list, full: bool = True) -> dict:
-    site = snap_site_code()
+def overview(db: Session, day: date, expected: list, full: bool = True,
+             site: Optional[str] = None) -> dict:
+    """site＝哪個工地的監視器（每個工務所各自一組）；不給＝第一個工務所的。"""
+    site = site or snap_site_code()
     lo = datetime.combine(day, dtime.min)
     hi = lo + timedelta(days=1)
     snaps = (db.query(CctvSnapshot)
@@ -135,8 +153,8 @@ def overview(db: Session, day: date, expected: list, full: bool = True) -> dict:
             "findings": [_finding_dict(f) for f in fs],
         }
 
-    # 畫面卡片：依設定順序；設定拿掉的畫面若今天有圖也照樣列在後面
-    labels = _labels()
+    # 畫面卡片：依設定順序、只列這個工地的畫面；設定拿掉的畫面若今天有圖也照樣列在後面
+    labels = _labels(site)
     order = list(labels)
     for s in snaps:
         if s.camera not in labels:
@@ -268,6 +286,7 @@ def _suppressors(db: Session, cameras: List[str]) -> Dict[str, list]:
 
 def _item_dict(f, n: int, total: int, s: CctvSnapshot, rv: CctvHazardReview, label) -> dict:
     return dict(_finding_dict(f), no=n, total=total, camera=s.camera, label=label,
+                site_code=s.site_code,
                 snapshot_id=s.id, taken_at=s.taken_at.strftime("%H:%M"),
                 taken_date=s.taken_at.date().isoformat(),
                 # 畫面描述、推定工項、人數一起帶：缺失清單在本頁放大查核時要看
@@ -276,12 +295,14 @@ def _item_dict(f, n: int, total: int, s: CctvSnapshot, rv: CctvHazardReview, lab
                 finding_severity=SEVERITY_FINDING.get(f.severity, "major"))
 
 
-def alerts(db: Session, site_id: Optional[int] = None, min_severity: int = 2) -> dict:
+def alerts(db: Session, site_id: Optional[int] = None, min_severity: int = 2,
+           site: Optional[str] = None) -> dict:
     """待查核清單與各畫面最新判讀。規則見模組說明。
 
-    看板可切換工地，選到的不是截圖的工地就回空清單（截圖只設定了一個工地）。
+    site＝哪個工地的監視器（不給＝第一個工務所的）。看板可切換工地，
+    site_id 指到的不是這個監視器工地就回空清單。
     """
-    site = snap_site_code()
+    site = site or snap_site_code()
     empty = {"site_code": site, "items": [], "cameras": [], "suppressed": 0}
     if site_id is not None:
         st = db.get(Site, site_id)
@@ -570,9 +591,10 @@ def check_dict(c: Optional[CctvHazardCheck], full: bool = True) -> Optional[dict
     return out
 
 
-def handled_today(db: Session, site_id: Optional[int] = None) -> List[dict]:
+def handled_today(db: Session, site_id: Optional[int] = None,
+                  site: Optional[str] = None) -> List[dict]:
     """今天處理過的初判項目（缺失清單「今日已處理」）。工地篩選與待查核一致。"""
-    site = snap_site_code()
+    site = site or snap_site_code()
     if site_id is not None:
         st = db.get(Site, site_id)
         if st is None or (st.code or "").strip() != site:

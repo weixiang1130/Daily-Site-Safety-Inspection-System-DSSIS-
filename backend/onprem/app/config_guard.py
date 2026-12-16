@@ -170,6 +170,35 @@ def _site_office_checks(warn: list) -> None:
     if snap and snap != _get("PRIMARY_SITE_CODE") and snap not in labels:
         warn.append(f"CCTV_SNAP_SITE={snap} 不是主場站、也不在 BUILDING_LABELS：這個工地會被併進工務所，"
                     "它的人看得到、改得到工務所每個工地的資料。監視器在主場站就不要設這一鍵")
+    # 其他工務所（PROJECTS，2026-12-16 起）：格式、重複代碼、監視器畫面
+    import json
+    from . import projects
+    warn.extend(projects.config_errors())
+    raw_p = _get("PROJECTS")
+    if raw_p:
+        try:
+            obj = json.loads(raw_p)
+        except ValueError:
+            obj = {}
+        first = set(labels) | {c for c in (_get("PRIMARY_SITE_CODE"), snap) if c}
+        seen = set(first)
+        for p, sites in (obj.items() if isinstance(obj, dict) else []):
+            # 只看字串代碼：清單裡夾了物件或數字（格式寫錯）由 projects.config_errors 提醒，這裡不能讓啟動失敗
+            codes = [str(p)] + [str(c) for c in (list(sites) if isinstance(sites, (dict, list)) else [])
+                                if isinstance(c, (str, int))]
+            dup = [c for c in dict.fromkeys(codes) if c in seen]
+            if dup:
+                warn.append(f"PROJECTS 的 {p} 與前面的工務所重複列了 {'、'.join(dup)}：重複的代碼只算在第一個工務所")
+            seen.update(codes)
+    try:
+        from . import cctv
+        srcs = cctv.snap_sources()
+        known = projects.all_codes()
+        for st in dict.fromkeys(x["site"] for x in srcs):
+            if known and st not in known:
+                warn.append(f"CCTV_SNAP_SOURCES 有主機標 site={st}，但 {st} 不在任何工務所：只有管理員看得到它的畫面")
+    except Exception as e:                              # noqa: BLE001
+        warn.append(f"CCTV_SNAP_SOURCES 讀不出來：{str(e)[:120]}")
 
 
 def enforce(log=print) -> None:

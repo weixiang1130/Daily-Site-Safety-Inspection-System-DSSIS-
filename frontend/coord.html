@@ -104,11 +104,13 @@ const hazardOptions = HAZARDS.map(h => `<option value="${h[0]}">${h[1]}</option>
   const [sites, vs] = await Promise.all([API.get('/api/sites'), API.get('/api/vendors')]);
   vendors = vs;
   VENDOR_CACHE = vendors.slice();
-  document.getElementById('site').innerHTML =
-    siteOptions(fillableSites(sites, brand), me.site_id);
-  const bList = buildingList(brand);
-  document.getElementById('building').innerHTML =
-    buildingOptions(bList, recallBuilding(bList));
+  const fsites = fillableSites(sites, brand);
+  document.getElementById('site').innerHTML = siteOptions(fsites, me.site_id);
+  // 棟別依工務所：有的分辦公棟／住宅棟，不分棟的（棟別欄藏起來）
+  window.BUILDING_SYNC = () => syncBuildingField(brand, fsites, document.getElementById('site'),
+                                                 document.getElementById('building'));
+  BUILDING_SYNC();
+  document.getElementById('site').addEventListener('change', BUILDING_SYNC);
   // 用 recorder 這個角色的鍵，不要沿用檢查人員的——兩者常常不是同一個人，
   // 預先填錯的名字會一路進到簽核存查的 PDF。
   document.getElementById('recorder').value = defaultName('recorder');
@@ -480,7 +482,7 @@ document.getElementById('submit').onclick = async () => {
   if (!requireName(recorder, '請填寫紀錄人員姓名')) return;
   // 沒選棟別就送出，整張表連同每筆缺失都會記在錯的棟名下
   const building = document.getElementById('building').value;
-  if (!building) { toast('請先選擇棟別'); return; }
+  if (!building && buildingRequired(document.getElementById('building'))) { toast('請先選擇棟別'); return; }
   if (PHOTO_UPLOADING) { toast('照片還在上傳，請稍候'); return; }
   rememberName('recorder', recorder.value);
   rememberBuilding(building);

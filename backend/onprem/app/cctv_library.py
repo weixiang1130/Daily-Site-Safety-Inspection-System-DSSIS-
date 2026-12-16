@@ -43,9 +43,10 @@ MAX_SIGHTINGS = 40          # 一處帶回最近幾次（卡片的時間軸）�
 FINDING_STATUS = {"open": "改善中", "fixed": "待複驗", "verified": "已複驗", "closed": "已結案"}  # 同 v_findings
 
 
-def _collect(db: Session):
-    """全部歷史：截圖、每張的最新判讀、最新判讀裡的危害（含查核與開出的缺失狀態）。"""
-    site = snap_site_code()
+def _collect(db: Session, site: Optional[str] = None):
+    """全部歷史：截圖、每張的最新判讀、最新判讀裡的危害（含查核與開出的缺失狀態）。
+    site＝哪個工地的監視器（每個工務所各自一份資料庫）；不給＝第一個工務所的。"""
+    site = site or snap_site_code()
     snaps = (db.query(CctvSnapshot.id, CctvSnapshot.camera, CctvSnapshot.camera_label,
                       CctvSnapshot.taken_at)
              .filter(CctvSnapshot.site_code == site).all())
@@ -227,8 +228,9 @@ def _sorted(rows: List[dict], sort: str) -> List[dict]:
     return sorted(rows, key=last)
 
 
-def _prepare(db: Session, date_from, date_to, camera, category, min_severity, status, active, q, sort):
-    snaps, latest, sightings, usable = _collect(db)
+def _prepare(db: Session, date_from, date_to, camera, category, min_severity, status, active, q, sort,
+             site=None):
+    snaps, latest, sightings, usable = _collect(db, site)
     lo = datetime.combine(date_from, dtime.min) if date_from else None
     hi = datetime.combine(date_to + timedelta(days=1), dtime.min) if date_to else None
     seen = []
@@ -258,13 +260,14 @@ def _place_check(p: dict, full: bool) -> Optional[dict]:
 def library(db: Session, *, date_from: Optional[date] = None, date_to: Optional[date] = None,
             camera: Optional[str] = None, category: Optional[str] = None, min_severity: int = 1,
             status: Optional[str] = None, active: Optional[str] = None, q: Optional[str] = None,
-            sort: str = "recent", limit: int = 60, offset: int = 0, full: bool = True) -> dict:
+            sort: str = "recent", limit: int = 60, offset: int = 0, full: bool = True,
+            site: Optional[str] = None) -> dict:
     """危害資料庫：期間總覽（只看期間，不受其他篩選影響）＋符合篩選的各處危害（分頁）。
 
     full=False（內網免登入）不帶查核人姓名與排除原因，與監視器頁同一條規則。
     """
     snaps, latest, seen, rows, lo, hi, labels = _prepare(
-        db, date_from, date_to, camera, category, min_severity, status, active, q, sort)
+        db, date_from, date_to, camera, category, min_severity, status, active, q, sort, site)
     out = []
     for p in rows[offset:offset + limit]:
         x = p["range"][-1]                              # 代表＝期間內最近一次看到的那一筆
@@ -288,7 +291,7 @@ def library(db: Session, *, date_from: Optional[date] = None, date_to: Optional[
                            "severity": y["f"].severity, "status": _status(y)}
                           for y in p["items"][-MAX_SIGHTINGS:]],
         })
-    return {"site_code": snap_site_code(),
+    return {"site_code": site or snap_site_code(),
             "date_from": date_from.isoformat() if date_from else None,
             "date_to": date_to.isoformat() if date_to else None,
             "active_rounds": ACTIVE_ROUNDS,
@@ -305,10 +308,10 @@ CSV_HEADER = ["處編號", "畫面", "畫面位置", "危害類別", "嚴重度"
 def csv_rows(db: Session, *, date_from: Optional[date] = None, date_to: Optional[date] = None,
              camera: Optional[str] = None, category: Optional[str] = None, min_severity: int = 1,
              status: Optional[str] = None, active: Optional[str] = None,
-             q: Optional[str] = None) -> List[list]:
+             q: Optional[str] = None, site: Optional[str] = None) -> List[list]:
     """匯出明細：期間內每看到一次一列，依處、時間排序。含查核人與說明，要登入才給。"""
     *_, rows, _lo, _hi, labels = _prepare(db, date_from, date_to, camera, category, min_severity,
-                                          status, active, q, "recent")
+                                          status, active, q, "recent", site)
     out = []
     for p in sorted(rows, key=lambda p: p["key"]):
         for x in p["range"]:

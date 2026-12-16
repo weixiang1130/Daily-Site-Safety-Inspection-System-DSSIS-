@@ -225,9 +225,17 @@ def decide(account: str, primary_site: str = "") -> Decision:
     psites = project_sites()
     pairs = erp_roles(emp["emp_no"], list(rmap)) if emp["emp_no"] else []
     d["erp"] = [f"{p}:{r}" for p, r in pairs]
+    from . import projects
     from .site_scope import project_codes
+    # 有工務所的工地優先；兩個工務所都有角色時，前面的工務所優先（第一個＝原本的三個鍵）——
+    # 不然另一個工務所的角色較高就會把人從原本的工務所改綁過去，原本的工地全部看不到
+    # （與 2026-11-13「主場站工程師兼別處主任仍綁主場站」同一個原則）。其次權限高低、是否主場站
     home = project_codes() | ({primary_site} if primary_site else set())
-    best = None   # (是否主場站／同工務所, 權限高低, 是否主場站, 工地代碼, 角色)
+    heads = set(projects.primaries()) | ({primary_site} if primary_site else set())
+    order = {c: i for i, g in enumerate(projects.groups()) for c in g["sites"]}
+    if primary_site:
+        order.setdefault(primary_site, 0)
+    best = None   # (是否在工務所, 工務所先後, 權限高低, 是否主場站, 工地代碼, 角色)
     for proj, erp_role in pairs:
         site = psites.get(proj)
         if not site:
@@ -237,8 +245,8 @@ def decide(account: str, primary_site: str = "") -> Decision:
         role = rmap.get(erp_role)
         if role not in ROLE_RANK:
             continue
-        cand = (site in home, ROLE_RANK[role], site == primary_site, site, role)
-        if best is None or cand[:3] > best[:3]:
+        cand = (site in home, -order.get(site, len(order)), ROLE_RANK[role], site in heads, site, role)
+        if best is None or cand[:4] > best[:4]:
             best = cand
     # 總部幕僚可能掛上百個專案：清單只留前 30 筆，避免失敗頁與日誌被洗版
     if len(d["unmapped"]) > 30:
@@ -249,5 +257,5 @@ def decide(account: str, primary_site: str = "") -> Decision:
         d.update(stopped_at="授權",
                  reason="ERP 在本系統的工地沒有可用的角色（職安、工地主任、工地工程師），請洽職安管理單位")
         return d
-    d.update(role=best[4], site_code=best[3], reason=f"ERP 角色換算為 {best[4]}（工地 {best[3]}）")
+    d.update(role=best[5], site_code=best[4], reason=f"ERP 角色換算為 {best[5]}（工地 {best[4]}）")
     return d
