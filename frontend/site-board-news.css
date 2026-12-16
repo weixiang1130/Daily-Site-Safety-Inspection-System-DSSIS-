@@ -51,7 +51,7 @@ html.theme-news .wx-strip .wx-k{display:flex;align-items:center;gap:.3rem;font:6
 html.theme-news .wx-strip .wx b{margin:0;font:900 1.4375rem/1 var(--serif);color:var(--ink)}
 html.theme-news .wx-strip .wx b small{font:500 .75rem var(--mono);color:var(--n500);margin-left:.15rem}
 html.theme-news .wx-strip .wx-epa b{color:var(--n700)}
-html.theme-news .wx-strip .wx-epa em{box-shadow:none;border:1px solid var(--n400);color:var(--n500)}
+html.theme-news .wx-strip .wx-epa em,html.theme-news .wx-strip .wx-ref em{box-shadow:none;border:1px solid var(--n400);color:var(--n500)}
 html.theme-news .record-badge{background:var(--ink);box-shadow:none;color:var(--paper);padding:.35rem .75rem}
 html.theme-news .record-badge b{font:900 1.875rem var(--serif);color:var(--paper)}
 html.theme-news .rb-label,html.theme-news .rb-unit{color:var(--n400);font-family:var(--mono);letter-spacing:.1em}

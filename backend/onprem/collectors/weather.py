@@ -20,6 +20,8 @@
                             "site_map":{"測站mac":"BD10"}}]
                           上面三個 WEATHER_API_* 是第一個帳號；同一個帳號的測站只要加進
                           WEATHER_SITE_MAP 就好，不必設這個。
+    CWA_API_KEY、CWA_STATIONS  （選用）沒有自己測站的工務所借用氣象署鄰近測站當參考，
+                          每輪順帶執行，見 collectors/weather_cwa.py
 
 用法（在 backend/onprem 目錄下執行）：
 
@@ -362,6 +364,14 @@ def main() -> None:
             log(poll_once())
         except Exception as e:                          # noqa: BLE001
             log(f"本輪失敗：{e}")
+        # 氣象署鄰近測站（還沒有自己微型氣象站的工務所用，見 collectors/weather_cwa.py）：
+        # 自己一個 try，失敗不影響上面的微型氣象站
+        from . import weather_cwa
+        if weather_cwa.configured():
+            try:
+                log(weather_cwa.poll_once())
+            except Exception as e:                      # noqa: BLE001
+                log(f"氣象署測站本輪失敗：{e}")
         if not loop:
             return
         time.sleep(interval)

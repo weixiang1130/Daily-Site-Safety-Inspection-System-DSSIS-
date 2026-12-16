@@ -509,8 +509,10 @@ def board_data(site_id: int, request: Request, db: Session = Depends(get_db)):
         first = set(projects.groups()[0]["sites"]) if projects.groups() else set()
         env_all = [s for s in env_all
                    if s["site_code"] in codes or (codes == first and s["site_code"] not in allc)]
-    station = next((s for s in env_all if s["site_code"] == primary_code),
-                   env_all[0] if env_all else None)
+    # 工地自己的測站優先；氣象署鄰近測站（reference）只在沒有自己的測站時頂上
+    station = (next((s for s in env_all if s["site_code"] == primary_code and not s.get("reference")), None)
+               or next((s for s in env_all if s["site_code"] == primary_code), None)
+               or (env_all[0] if env_all else None))
 
     # 缺失統計：與首頁 /api/findings/summary 同一份、同一口徑（不設時間窗）——
     # 同一間工務所兩個螢幕不能對同一個標籤給兩種數字。管理員不分工地，其他人只算自己的工地
@@ -1582,10 +1584,19 @@ def environment_snapshot(db: Session, site_by_id: dict = None,
 
     stations = {}
     for r in env_rows:
-        st = stations.setdefault(r.device_id, {
-            "device_id": r.device_id, "site": None, "site_code": r.site_code,
-            "station": r.device_id, "reading_at": None, "metrics": {},
-        })
+        st = stations.get(r.device_id)
+        if st is None:
+            st = stations[r.device_id] = {
+                "device_id": r.device_id, "site": None, "site_code": r.site_code,
+                "station": r.device_id, "reading_at": None, "metrics": {},
+            }
+            # 氣象署鄰近測站（collectors/weather_cwa.py）不是工地實測：標出來源，看板寫「參考：氣象署○○站」
+            if r.vendor_code == "cwa":
+                try:
+                    name = (json.loads(r.raw_payload or "{}") or {}).get("station") or ""
+                except ValueError:
+                    name = ""
+                st["reference"] = f"氣象署{name}站" if name else "氣象署測站"
         if r.metric in st["metrics"]:
             continue                      # 已取到更新的一筆
         st["metrics"][r.metric] = float(r.value_num) if r.value_num is not None else None

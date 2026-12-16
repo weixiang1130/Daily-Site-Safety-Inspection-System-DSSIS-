@@ -683,13 +683,13 @@ function noticeItems() {
   const st = DATA.station;
   if (st && st.heat && st.heat.level >= 3) {
     list.push({ tag: '警示', cls: 'bad',
-      title: `熱危害${st.heat.name || ''}・熱指數 ${fmt(st.metrics.heat_index)}°C`,
+      title: `熱危害${st.heat.name || ''}・熱指數 ${fmt(st.metrics.heat_index)}°C${st.reference ? `（${st.reference}參考）` : ''}`,
       body: st.heat.principle || '請加強熱危害防護' });
   }
   // 低溫橙燈（非常寒冷）以上也上佈告：持續低溫要調整作業時段，值班人員要看得到
   if (st && st.cold && st.cold.level >= 2) {
     list.push({ tag: '警示', cls: 'bad',
-      title: `低溫${st.cold.name || ''}・氣溫 ${fmt(st.cold.value)}°C`,
+      title: `低溫${st.cold.name || ''}・氣溫 ${fmt(st.cold.value)}°C${st.reference ? `（${st.reference}參考）` : ''}`,
       body: st.cold.principle || '請加強低溫防護' });
   }
   if (st && st.noise && st.noise.level >= 3) {
@@ -844,8 +844,10 @@ function renderEnvironment() {
   renderWeatherStrip(st);
   renderEnvActions(st);
   // 不是今天的讀數才加日期——只寫時間會讓昨天的讀數看起來像今天
-  document.getElementById('envUpdated').textContent = st && st.reading_at
-    ? `更新 ${st.reading_at.slice(0, 10) === today() ? '' : st.reading_at.slice(5, 10) + ' '}${st.reading_at.slice(11, 16)}` : '';
+  // 氣象署鄰近測站（不是工地實測）：寫出來源，免得被當成工地現場的數值
+  document.getElementById('envUpdated').textContent = (st && st.reading_at
+    ? `更新 ${st.reading_at.slice(0, 10) === today() ? '' : st.reading_at.slice(5, 10) + ' '}${st.reading_at.slice(11, 16)}` : '')
+    + (st && st.reference ? `・參考：${st.reference}` : '');
 }
 
 /**
@@ -879,7 +881,7 @@ function renderEnvActions(st) {
     // 低溫（10°C 以下才有）：與熱危害同一個位置——這麼冷時熱指數一定是第零級，不必兩張都放
     const wc = c.wind_chill != null ? `<p class="act-sun">風寒體感 <b>${fmt(c.wind_chill)}°C</b></p>` : '';
     const span = c.max_24h != null ? `近 24 小時最高 ${fmt(c.max_24h)}°C。` : '近 24 小時讀數不足，只依現值判斷。';
-    parts.push(card(c.level, '低溫・氣溫（測站參考值）', c.name || '', fmt(c.value), '°C',
+    parts.push(card(c.level, `低溫・氣溫（${st.reference ? st.reference + '參考值' : '測站參考值'}）`, c.name || '', fmt(c.value), '°C',
       (c.focus || []).slice(0, 2).map(item).join(''), wc, '氣象署低溫燈號、職安法§6',
       `${c.basis || ''}${span}${c.principle || ''}`));
   } else if (h) {
@@ -895,10 +897,12 @@ function renderEnvActions(st) {
         + '・優先輪休、補水</p>' : '';
     // 熱指數是一個固定測站的環境參考值：不含日射，也代表不了每個人實際的熱暴露
     // （研討會：氣象站或 App 指數適合初步參考，不宜直接等同工作者現場暴露）
-    parts.push(card(h.level, '熱危害・熱指數（測站參考值）', h.name || '', fmt(h.value), '°C',
+    parts.push(card(h.level, `熱危害・熱指數（${st.reference ? st.reference + '參考值' : '測站參考值'}）`, h.name || '', fmt(h.value), '°C',
       list.map(item).join(''), sun + exp, '熱危害預防指引、設施規則§324-6',
       `${h.basis || '職安署《高氣溫作業熱危害預防指引》'}；職業安全衛生設施規則第324-6條。${h.principle || ''}`
-      + '本數值為工地固定測站的環境參考值，不含日照輻射，非個人暴露量；日曬作業區實際熱負荷可能更高。'));
+      + (st.reference
+        ? `本數值取自${st.reference}（鄰近氣象測站，非工地現場實測），不含日照輻射，非個人暴露量；工地實際熱負荷可能更高。`
+        : '本數值為工地固定測站的環境參考值，不含日照輻射，非個人暴露量；日曬作業區實際熱負荷可能更高。')));
   }
   const n = st.noise;
   if (n) {
@@ -955,7 +959,10 @@ function renderWeatherStrip(st) {
       + `<b>${val}${val === '—' ? '' : `<small>${unit}</small>`}</b></span>`;
   };
   el.innerHTML = cell('溫度', m.temperature, 1, '°C') + cell('濕度', m.humidity, 0, '%')
-    + cell('風速', m.wind_speed, 1, 'm/s')
+    + (st.reference
+      ? `<span class="wx wx-ref" title="${esc(st.reference)}的平均風速（陣風 ${fmt(m.wind_gust, 1)} m/s），非作業現場風速，吊掛停止作業仍以現場量測為準">`
+        + `<span class="wx-k">風速<em>參考</em></span><b>${fmt(m.wind_speed, 1)}${m.wind_speed == null ? '' : '<small>m/s</small>'}</b></span>`
+      : cell('風速', m.wind_speed, 1, 'm/s'))
     + cell('PM2.5', m.pm25, 0, 'μg/m³', true) + cell('PM10', m.pm10, 0, 'μg/m³', true);
 }
 

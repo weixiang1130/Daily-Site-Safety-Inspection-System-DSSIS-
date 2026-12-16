@@ -92,7 +92,7 @@ html.board-scale{background:#050506}
 .wx-strip b{font-weight:600;color:var(--fg);font-variant-numeric:tabular-nums;margin-left:.3rem}
 .wx-strip .wx{display:inline-flex;align-items:baseline;gap:.3rem}
 .wx-strip .wx b small{font-weight:400;margin-left:.15rem;color:var(--fg-muted)}
-.wx-strip .wx-epa em{font-style:normal;font-size:.625rem;margin-left:.3rem;padding:0 .3rem;border-radius:.25rem;color:var(--fg-muted);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.wx-strip .wx-epa em,.wx-strip .wx-ref em{font-style:normal;font-size:.625rem;margin-left:.3rem;padding:0 .3rem;border-radius:.25rem;color:var(--fg-muted);box-shadow:inset 0 0 0 1px var(--line-strong)}
 .clock{font:600 1.375rem var(--font-ui);letter-spacing:-.01em;font-variant-numeric:tabular-nums;color:var(--fg);min-width:6.5rem;text-align:right}
 .board-nav{display:flex;gap:.375rem;align-items:center;flex-shrink:0}
 .board-nav a,.board-nav button{

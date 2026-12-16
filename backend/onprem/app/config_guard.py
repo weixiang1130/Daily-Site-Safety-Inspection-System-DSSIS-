@@ -199,6 +199,19 @@ def _site_office_checks(warn: list) -> None:
                 warn.append(f"CCTV_SNAP_SOURCES 有主機標 site={st}，但 {st} 不在任何工務所：只有管理員看得到它的畫面")
     except Exception as e:                              # noqa: BLE001
         warn.append(f"CCTV_SNAP_SOURCES 讀不出來：{str(e)[:120]}")
+    # 氣象署鄰近測站（collectors/weather_cwa.py）：兩個鍵要一起設，站號對應要是 JSON
+    key, st_raw = _get("CWA_API_KEY"), _get("CWA_STATIONS")
+    if bool(key) != bool(st_raw):
+        warn.append("CWA_API_KEY 與 CWA_STATIONS 要一起設：只設一個，氣象署參考測站不會收")
+    if st_raw:
+        try:
+            from collectors import weather_cwa
+            known = projects.all_codes()
+            for sid, code in weather_cwa.stations().items():
+                if known and code not in known:
+                    warn.append(f"CWA_STATIONS 的測站 {sid} 對應 {code}，但 {code} 不在任何工務所：看板不會顯示")
+        except Exception as e:                          # noqa: BLE001
+            warn.append(f"CWA_STATIONS 讀不出來：{str(e)[:120]}")
 
 
 def enforce(log=print) -> None:
