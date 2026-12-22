@@ -21,11 +21,13 @@ async function loadBranding() {
 }
 
 // ---------------------------------------------------------------------------
-// 管理員「現在看哪個工務所」（2026-12-16：長官在首頁切換）
+// 「現在看哪個工務所」（2026-12-16；12-22 切換改到版頭，首頁不再放切換鈕）
 // 存在 cookie，頁面、圖片、PDF、CSV 下載都會自動帶給後端（auth.current_user 讀）；
-// 值＝工務所主場站代碼，ALL＝全部。只對管理員有效，其他人本來就只看得到自己的工務所。
+// 值＝工務所主場站代碼，ALL＝全部（只給管理員）。地端只對管理員有效，其他人本來就只看得到自己的工務所；
+// 雲端沒有依工地的權限，這只是檢視範圍。登入時選一次、登出清掉，不留給下一個用這台電腦的人。
 // ---------------------------------------------------------------------------
 const VIEW_PROJECT_COOKIE = 'sops_project';
+let PAGE_PROJECT = viewProject();      // 這一頁載入時的工務所：別的分頁切走了，本頁內容仍是這個的
 
 function viewProject() {
   const m = document.cookie.match(/(?:^|;\s*)sops_project=([^;]*)/);
@@ -34,6 +36,13 @@ function viewProject() {
 
 function setViewProject(code) {
   document.cookie = `${VIEW_PROJECT_COOKIE}=${encodeURIComponent(code)}; path=/; max-age=31536000; SameSite=Lax`;
+  PAGE_PROJECT = code;
+}
+
+/** 登入、登出時清掉選擇：下次登入重新選，共用電腦不會沿用上一個人的工務所。 */
+function clearViewProject() {
+  document.cookie = `${VIEW_PROJECT_COOKIE}=; path=/; max-age=0; SameSite=Lax`;
+  PAGE_PROJECT = '';
 }
 
 /** 可以切換工務所嗎：品牌設定列出兩個以上工務所（管理員才會拿到全部）。
@@ -63,6 +72,62 @@ function projectNameCache() {
   try { return JSON.parse(localStorage.getItem('pref:projectNames') || '{}') || {}; } catch (e) { return {}; }
 }
 
+/** 工務所名稱補齊：雲端的品牌設定不帶名稱。首頁每次抓工地清單更新，其他頁先用瀏覽器記住的，沒有才抓。 */
+async function loadProjectNames(brand) {
+  const ps = (brand && brand.projects) || [];
+  if (!brand || !brand.wallboard || ps.length < 2 || canSwitchProject(brand)) return;
+  const names = projectNameCache();
+  if (!location.pathname.endsWith('/home.html') && ps.every(p => names[p.primary])) {
+    ps.forEach(p => { p.name = p.name || names[p.primary]; });
+    return;
+  }
+  // 不用 API.get：它遇到 401 會導去登入，免登入的大螢幕只要不顯示切換就好
+  try {
+    const r = await fetch('/api/sites', { credentials: 'same-origin' });
+    if (r.ok) nameProjects(brand, await r.json());
+  } catch (e) { /* 補不到就不顯示切換 */ }
+}
+
+let meLoad = null;
+/** 目前登入的人（只在要決定有沒有「全部」時才問，不必每頁多一次請求）。 */
+function loadMe() {
+  meLoad ||= fetch('/api/me', { credentials: 'same-origin' })
+    .then(r => (r.ok ? r.json() : null)).then(r => (r && r.user) || null)
+    .catch(() => { meLoad = null; return null; });
+  return meLoad;
+}
+
+/** 可以選的工務所；「全部」只給管理員，放最後。 */
+function projectOptions(brand, me) {
+  const opts = brand.projects.map(p => ({ code: p.primary, name: p.name || p.primary }));
+  if (me && me.role === 'admin') opts.push({ code: 'ALL', name: '全部工務所' });
+  return opts;
+}
+
+/** 看得到兩個以上工務所、又還沒選過的人，先請他選。回傳 true＝剛選好，呼叫端要重新載入
+    （頁面其他請求可能已用「沒選」的範圍送出）。 */
+async function ensureProject(brand) {
+  if (/\/index\.html$/.test(location.pathname)) return false;      // 登入頁
+  await loadProjectNames(brand);
+  if (!canSwitchProject(brand)) return false;
+  const cur = viewProject();
+  if (brand.projects.some(p => p.primary === cur)) return false;
+  const me = await loadMe();
+  if (!me) return false;                                            // 沒登入：頁面自己會導去登入
+  const opts = projectOptions(brand, me);
+  if (opts.some(o => o.code === cur)) return false;
+  await askProject(opts);
+  return true;
+}
+
+/** 工地清單只留目前工務所的（沒選或「全部」＝不篩）。後端已依選擇限縮的一側結果不變。 */
+function projectSites(sites, brand) {
+  const g = ((brand && brand.projects) || []).find(p => p.primary === viewProject());
+  if (!g) return sites;
+  const out = sites.filter(s => s.code === g.primary || Object.prototype.hasOwnProperty.call(g.sites || {}, s.code));
+  return out.length ? out : sites;
+}
+
 /** 還沒選過工務所時先請使用者選（登入後的第一個畫面，2026-12-16 使用者要求登入後先選要看哪個工務所）。
     opts＝[{code, name}]；選了存進 cookie，回傳選的代碼。 */
 function askProject(opts) {
@@ -73,7 +138,7 @@ function askProject(opts) {
     box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-labelledby', 'projAskTitle');
     box.innerHTML = `<div class="proj-ask-card"><h2 id="projAskTitle">要看哪個工務所？</h2>
-      <p class="muted">之後在首頁「今日作業」旁邊可以隨時切換。</p>
+      <p class="muted">之後要換，到首頁點最上面的工務所名稱。</p>
       <div class="proj-ask-list">${opts.map(o =>
         `<button type="button" data-code="${esc(o.code)}">${esc(o.name)}</button>`).join('')}</div></div>`;
     box.addEventListener('click', e => {
@@ -88,14 +153,95 @@ function askProject(opts) {
   });
 }
 
-/** 目前看的工務所名稱：「全部」或工務所名稱；不能切換時回空字串。 */
+/** 目前看的工務所名稱。只有一個工務所可看的人＝那一個；看不出來回空字串。 */
 function viewProjectName(brand) {
   const ps = (brand && brand.projects) || [];
-  const names = projectNameCache();      // 雲端：首頁補到的名稱
-  if (ps.length < 2 || !ps.every(p => p.name || names[p.primary])) return '';
-  const cur = viewProject();
-  const p = ps.find(x => x.primary === cur);
-  return p ? (p.name || names[p.primary] || p.primary) : '全部';
+  if (ps.length === 1) return ps[0].name || '';
+  if (!canSwitchProject(brand)) return '';
+  const p = ps.find(x => x.primary === viewProject());
+  return p ? p.name : '全部工務所';
+}
+
+/** 版頭的工務所：每一頁都標出來。能切換的人點開選單，選了再確認一次、回首頁；
+    只看得到一個的人、以及填報頁（避免填到一半換工務所，單子開錯邊）只顯示名稱。 */
+function renderProjectChip(el, brand) {
+  const name = viewProjectName(brand);
+  if (!name) return;
+  const filling = /\/(fill|coord)\.html$/.test(location.pathname);
+  if (!canSwitchProject(brand)) {
+    el.insertAdjacentHTML('beforeend', `<span class="proj-chip" title="目前的工務所">${esc(name)}</span>`);
+    return;
+  }
+  el.insertAdjacentHTML('beforeend', filling
+    ? `<span class="proj-chip" title="填報中不能切換；要換請先回首頁">${esc(name)}</span>`
+    : `<span class="proj-menu"><button type="button" class="proj-chip" aria-haspopup="true" aria-expanded="false"
+         title="目前的工務所，點開可切換"><span class="n">${esc(name)}</span><span aria-hidden="true">▾</span></button></span>`);
+  if (!filling) bindProjectMenu(el.querySelector('.proj-menu'), brand);
+  // 別的分頁切走之後，這一頁的內容還是原來的工務所：說清楚，不要讓人看錯邊
+  const check = () => {
+    if (document.hidden || viewProject() === PAGE_PROJECT || el.querySelector('.proj-chip.stale')) return;
+    const old = el.querySelector('.proj-menu') || el.querySelector('.proj-chip');
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'proj-chip stale';
+    b.textContent = '已在別的分頁切換，按此重新整理';
+    b.onclick = () => location.reload();
+    old.replaceWith(b);
+  };
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  window.addEventListener('pageshow', check);        // 按上一頁回來的舊畫面
+}
+
+function bindProjectMenu(box, brand) {
+  const btn = box.querySelector('button');
+  let panel = null;
+  const close = focus => {
+    if (!panel) return;
+    panel.remove();
+    panel = null;
+    btn.setAttribute('aria-expanded', 'false');
+    if (focus) btn.focus({ preventScroll: true });
+  };
+  const list = opts => {
+    const cur = viewProject();
+    panel.innerHTML = `<p class="t">切換工務所</p>${opts.map(o =>
+      `<button type="button" data-code="${esc(o.code)}"${o.code === cur ? ' aria-current="true" disabled' : ''}>${esc(o.name)}${
+        o.code === cur ? '<small>目前</small>' : ''}</button>`).join('')}`;
+    const first = panel.querySelector('button:not([disabled])');
+    if (first) first.focus({ preventScroll: true });
+  };
+  const confirmTo = (o, opts) => {
+    panel.innerHTML = `<p class="t">要切換到「${esc(o.name)}」嗎？</p>
+      <p class="m">切換後回到首頁，畫面上還沒存的內容不會保留。</p>
+      <div class="row"><button type="button" class="go">切換</button><button type="button" class="no">取消</button></div>`;
+    panel.querySelector('.go').onclick = () => {
+      setViewProject(o.code);
+      if (location.pathname.endsWith('/home.html')) location.reload();
+      else location.href = '/static/home.html';
+    };
+    panel.querySelector('.no').onclick = () => list(opts);
+    panel.querySelector('.go').focus({ preventScroll: true });
+  };
+  btn.addEventListener('click', async () => {
+    if (panel) { close(); return; }
+    const mine = panel = document.createElement('div');
+    panel.className = 'proj-panel';
+    panel.setAttribute('role', 'group');
+    panel.setAttribute('aria-label', '切換工務所');
+    btn.setAttribute('aria-expanded', 'true');
+    box.appendChild(panel);
+    const opts = projectOptions(brand, await loadMe());
+    if (panel !== mine) return;                      // 等回應時已經關掉
+    list(opts);
+    panel.onclick = e => {
+      const b = e.target.closest('button[data-code]');
+      if (b) confirmTo(opts.find(o => o.code === b.dataset.code), opts);
+    };
+  });
+  // 用 pointerdown：選單內容點了會整塊換掉，click 冒泡到這裡時按鈕已不在選單裡，會被當成點外面
+  document.addEventListener('pointerdown', e => { if (panel && !box.contains(e.target)) close(); });
+  box.addEventListener('keydown', e => { if (e.key === 'Escape' && panel) { e.stopPropagation(); close(true); } });
 }
 
 // ---------------------------------------------------------------------------
@@ -167,12 +313,6 @@ async function renderBrand(subtitleKey = 'system_name') {
   el.innerHTML = `<a class="home" href="/static/home.html" title="回首頁">${logo}
     ${logo ? '<span class="sep" aria-hidden="true"></span>' : ''}
     <span class="name">${esc(b[subtitleKey] || '')}</span></a>`;
-  // 管理員：標出目前看的工務所，點了回首頁切換（首頁本身有切換鈕，不重複標）
-  const vp = viewProjectName(b);
-  if (vp && !location.pathname.endsWith('/home.html')) {
-    el.insertAdjacentHTML('beforeend',
-      `<a class="proj-chip" href="/static/home.html" title="目前看的工務所；回首頁切換">${esc(vp)}</a>`);
-  }
   // 圖讀不到（檔案被移走）就退回文字，不留破圖
   el.querySelectorAll('.logo img').forEach(img => img.addEventListener('error', () => {
     const box = img.closest('.logo');
@@ -186,6 +326,11 @@ async function renderBrand(subtitleKey = 'system_name') {
       t.dataset.suffix = 'done';
     }
   }
+  if (await ensureProject(b)) {          // 剛選好：整頁用選的工務所重新載入
+    location.reload();
+    return new Promise(() => {});
+  }
+  if (!/\/index\.html$/.test(location.pathname)) renderProjectChip(el, b);
   return b;   // 呼叫端有時需要品牌設定本身（例如戰情室的主場站代碼）
 }
 
@@ -440,7 +585,7 @@ function siteOptions(sites, selectedId = null, allLabel = null) {
  */
 function fillableSites(sites, brand) {
   let list = projectPrimaries(brand);
-  // 首頁選了工務所：只列那個工務所的主場站（選「全部」或沒選＝每個工務所都列）
+  // 選了工務所：只列那個工務所的主場站（選「全部」或沒選＝每個工務所都列）
   const cur = viewProject();
   if (cur && list.includes(cur)) list = [cur];
   const codes = new Set(list);
@@ -838,7 +983,8 @@ function photoBox(id, initial, onChange) {
 const DRAFT_DAYS = 7;
 
 const Draft = {
-  _key: name => 'draft:' + name,
+  // 看得到兩個以上工務所的人，暫存依工務所分開：在甲填到一半切到乙，不會把甲的內容接到乙的表上
+  _key: name => 'draft:' + name + (PAGE_PROJECT && PAGE_PROJECT !== 'ALL' ? ':' + PAGE_PROJECT : ''),
   _asking: new Set(),                  // 提示卡還沒回答：這段時間存檔會蓋掉要問的那份暫存
 
   /** 存目前所有欄位＋extra（頁面自己的狀態，如逐項結果、已上傳照片路徑）。 */
@@ -856,6 +1002,16 @@ const Draft = {
 
   load(name) {
     try {
+      // 改成依工務所分開之前存的：工地在這一頁的選單裡就搬過來
+      const key = this._key(name), old = 'draft:' + name;
+      if (key !== old && !localStorage.getItem(key)) {
+        const raw = localStorage.getItem(old), site = document.getElementById('site');
+        const id = raw && ((JSON.parse(raw) || {}).fields || {}).site;
+        if (id && site && [...site.options].some(o => o.value === String(id))) {
+          localStorage.setItem(key, raw);
+          localStorage.removeItem(old);
+        }
+      }
       const d = JSON.parse(localStorage.getItem(this._key(name)) || 'null');
       if (!d || Date.now() - d.at > DRAFT_DAYS * 864e5) return null;
       return d;
@@ -1433,6 +1589,7 @@ window.addEventListener('resize', () => {          // 手機鍵盤彈出也算 r
 /** 登出並回登入頁。回到登入頁時不要又被 Windows 自動登入（不然按了登出馬上又登進來）；
     要再進來就輸入帳號密碼，或另開分頁。 */
 async function signOut() {
+  clearViewProject();
   try { await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' }); } catch (e) { /* 照樣回登入頁 */ }
   sessionStorage.setItem('winAuthTried', '1');
   location.href = '/static/index.html';

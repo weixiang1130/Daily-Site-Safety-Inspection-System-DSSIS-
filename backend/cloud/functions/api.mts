@@ -94,7 +94,7 @@ function cloudProjects(): Project[] {
 
 const PROJECTS = cloudProjects();
 
-// 「現在看哪個工務所」（2026-12-16）：首頁選的工務所存在 cookie（與地端同名 sops_project），
+// 「現在看哪個工務所」（2026-12-16）：登入時或版頭選的工務所存在 cookie（與地端同名 sops_project），
 // 清單、缺失概況、看板依它只列那個工務所的工地。雲端沒有依工地的權限，這只是檢視範圍，
 // 每個人都能切換。網址 ?project= 優先：大螢幕的權杖網址沒有 cookie，靠網址指定。
 // 不是設定裡的工務所（或選「全部」）＝""＝不分工務所；只有一個工務所時一律 ""。
@@ -1170,7 +1170,7 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
     // 工地看板（五區塊）的雲端自主來源：合併「外部 Blob」（GitHub 排程推的
     // 氣象/出工/新知/危害）與「DB 快取 Blob」（填報時事件驅動更新的缺失/設定）。
     // 正常情況只讀兩份 Blob、不碰資料庫。驗證同上（WALL_TOKEN 或登入）。
-    // site_id 只是路由佔位：看哪個工務所由網址 ?project= 或首頁選的工務所決定（沒選＝第一個）。
+    // site_id 只是路由佔位：看哪個工務所由網址 ?project= 或登入時選的工務所決定（沒選＝第一個）。
     const boardData = /^\/api\/board-data\/\d+$/.exec(p);
     if (boardData && method === "GET") {
       const expected = Netlify.env.get("WALL_TOKEN") || "";

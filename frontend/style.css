@@ -54,11 +54,30 @@
   text-overflow: ellipsis;
 }
 
-/* 管理員目前看的工務所（點了回首頁切換） */
-.brand .proj-chip { flex: none; font-size: var(--fs-sm); font-weight: 700; color: #fff; text-decoration: none; white-space: nowrap;
-  border: 1px solid rgba(255, 255, 255, .45); border-radius: var(--radius-sm); padding: 2px 10px; }
-.brand .proj-chip:hover { background: rgba(255, 255, 255, .12); border-color: #fff; }
-.brand .proj-chip:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* 目前的工務所：每頁版頭都標出來；能切換的人是按鈕，點開選單 */
+.brand .proj-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; width: auto;
+  font-size: var(--fs-sm); font-weight: 700; line-height: 1.5; color: #fff; background: transparent; white-space: nowrap;
+  border: 1px solid transparent; border-radius: var(--radius-sm); padding: 3px 10px; }
+.brand span.proj-chip { border-left-color: rgba(255, 255, 255, .28); border-radius: 0; }
+.brand button.proj-chip { border-color: rgba(255, 255, 255, .45); cursor: pointer; }
+.brand button.proj-chip:hover, .brand button.proj-chip[aria-expanded="true"] { background: rgba(255, 255, 255, .12); border-color: #fff; color: #fff; }
+.brand button.proj-chip.stale { background: var(--warn-600); border-color: var(--warn-600); }
+.proj-menu { position: relative; flex: none; }
+.proj-panel { position: absolute; top: calc(100% + 8px); left: 0; z-index: 40; width: 300px; max-width: calc(100vw - 32px); box-sizing: border-box;
+  padding: var(--sp-3); background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); box-shadow: 0 6px 20px rgba(17, 24, 39, .18); }
+.proj-panel .t { margin: 0 0 var(--sp-2); font-weight: 700; }
+.proj-panel .m { margin: 0 0 var(--sp-3); font-size: var(--fs-sm); color: var(--text-muted); }
+.topbar .proj-panel button { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 10px 12px; margin-top: 6px;
+  font-weight: 600; text-align: left; white-space: normal; background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-strong); }
+.topbar .proj-panel button:hover:not([disabled]) { background: var(--bg-sunken); color: var(--text-primary); }
+.topbar .proj-panel button:focus-visible { outline: 2px solid var(--slate-800); outline-offset: 2px; }
+.topbar .proj-panel button[disabled] { opacity: 1; background: var(--bg-sunken); cursor: default; }
+.topbar .proj-panel button[data-code="ALL"] { margin-top: var(--sp-3); font-weight: 400; color: var(--text-secondary); }
+.proj-panel small { font-weight: 400; color: var(--text-muted); }
+.proj-panel .row { display: flex; gap: var(--sp-2); }
+.topbar .proj-panel .row button { justify-content: center; margin-top: 0; }
+.topbar .proj-panel .row .go, .topbar .proj-panel .row .go:hover { background: var(--slate-800); border-color: var(--slate-800); color: #fff; }
 
 .topbar .spacer { flex: 1; }
 .topbar .who {
@@ -630,6 +649,15 @@ table.rec-table .act-btns a { display: inline-flex; }
   .brand { gap: var(--sp-2); }
   .brand a.home { gap: var(--sp-2); }
   .brand .name { font-size: var(--fs-body); }
+  /* 有標工務所時，手機版頭讓給它：收起系統名稱，太長的名稱截短；選單撐滿左右 */
+  .brand:has(.proj-chip) { flex: 0 1 auto; }
+  .brand:has(.proj-chip) .sep, .brand:has(.proj-chip) .name { display: none; }
+  .brand:has(.proj-chip) a.home { flex: none; }
+  .brand .proj-chip { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+  .brand span.proj-chip { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .brand .proj-chip .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .proj-menu { position: static; flex: 0 1 auto; min-width: 0; display: flex; }
+  .proj-panel { left: var(--sp-4); right: var(--sp-4); width: auto; max-width: none; top: calc(100% + 4px); }
   /* 手機輸入框維持 16px：小於 16px 時 iPhone 點下去會自動放大畫面 */
   input, select, textarea { font-size: 16px; }
 }

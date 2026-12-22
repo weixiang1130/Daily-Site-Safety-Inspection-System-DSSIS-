@@ -215,7 +215,7 @@ let me = null;
     document.getElementById('reportRow').classList.remove('hidden');
     document.getElementById('reportNote').classList.remove('hidden');
   }
-  document.getElementById('site').innerHTML = siteOptions(sites, null, '全部工地');
+  document.getElementById('site').innerHTML = siteOptions(projectSites(sites, brand), null, '全部工地');
   // 首頁數字連過來帶的篩選：?status=unclosed、?overdue=1
   const q = new URLSearchParams(location.search);
   if (q.get('status')) document.getElementById('status').value = q.get('status');

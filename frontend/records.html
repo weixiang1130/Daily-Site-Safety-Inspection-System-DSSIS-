@@ -81,7 +81,7 @@ const daysAgo = n => {
   if (!r.user) { location.href = '/static/index.html'; return; }
 
   const [forms, sites] = await Promise.all([API.get('/api/forms'), API.get('/api/sites')]);
-  $('site').innerHTML = siteOptions(sites, null, '全部工地');
+  $('site').innerHTML = siteOptions(projectSites(sites, brand), null, '全部工地');
   $('form').innerHTML += forms.map(f => `<option value="${esc(f.form_code)}">${esc(f.title)}</option>`).join('');
   buildingOrder = buildingList(brand);
   $('building').innerHTML = '<option value="">全部棟別</option>'

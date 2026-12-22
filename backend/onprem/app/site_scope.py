@@ -2,7 +2,7 @@
 """依工地隔離：誰看得到、改得到哪些工地的資料（2026-11-13 決定）。
 
 規則
-- 管理員（admin）不限工地；在首頁選了工務所（cookie，見 auth.current_user）時只看那個工務所。
+- 管理員（admin）不限工地；在登入時或版頭選了工務所（cookie，見 auth.current_user）時只看那個工務所。
 - 其他角色（職安、主管、工程師、檢查人員）只看得到、只改得到自己綁的工地（users.site_id；
   AD 自動判定時是 ERP 主場站）。沒綁工地的非管理員什麼都看不到。
 - **同一個工務所的工地互通**（使用者 2026-11-13 選定）：綁在工務所任一工地的人，工務所的每個工地都看得到、
@@ -74,7 +74,7 @@ def scope(user, anonymous_all: bool = False) -> Optional[FrozenSet[int]]:
 
 
 def _view_scope(code: Optional[str]) -> Optional[FrozenSet[int]]:
-    """管理員選了工務所（首頁切換）：只看那個工務所的工地；沒選＝不限。"""
+    """管理員選了工務所（版頭切換）：只看那個工務所的工地；沒選＝不限。"""
     if not code:
         return None
     _, by_id = _sites()

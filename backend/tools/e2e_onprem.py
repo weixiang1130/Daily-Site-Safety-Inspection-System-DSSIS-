@@ -1602,7 +1602,7 @@ def s20_projects():
        lambda: not any("排除一項初判" in t for t in feed(second)) and any("排除一項初判" in t for t in feed(first)),
        lambda: [t for t in feed(second) if "監視器" in t])
 
-    # 管理員在首頁切換工務所（cookie sops_project）：選了就只看那個工務所，其他人帶這個 cookie 沒有作用
+    # 管理員在版頭切換工務所（cookie sops_project）：選了就只看那個工務所，其他人帶這個 cookie 沒有作用
     boss = test_user("projboss", "長官", "admin", None)
 
     def view(code):

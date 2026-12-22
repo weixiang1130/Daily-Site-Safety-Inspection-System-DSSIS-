@@ -103,10 +103,10 @@ let seq = 0;   // 列的流水 id，只在本頁內有意義
   const r = await API.get('/api/me');
   if (!r.user) { location.href = '/static/index.html?next=' + encodeURIComponent(location.pathname); return; }
 
-  const sites = await API.get('/api/board-sites');
+  const sites = projectSites(await API.get('/api/board-sites'), await loadBranding());
   const sel = document.getElementById('site');
   sel.innerHTML = sites.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
-  // 預設：首頁選的工務所的主場站（兩個以上工務所時），否則清單第一個
+  // 只列目前工務所的工地；預設它的主場站（兩個以上工務所時），否則清單第一個
   const picked = sites.find(s => s.code === viewProject());
   SITE_ID = picked ? picked.id : (sites.length ? sites[0].id : null);
   if (SITE_ID) sel.value = SITE_ID;

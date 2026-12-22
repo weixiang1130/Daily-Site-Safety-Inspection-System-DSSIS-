@@ -120,6 +120,7 @@ document.getElementById('f').addEventListener('submit', async e => {
   e.preventDefault();
   try {
     await API.form('/api/login', new FormData(e.target));
+    clearViewProject();      // 每次登入重新選工務所（閒置、逾時被登出的不會經過登出鈕）
     // 若是被其他頁面導來登入的，登入後回到原本要去的頁面
     const next = new URLSearchParams(location.search).get('next');
     location.href = (next && next.startsWith('/static/')) ? next : '/static/home.html';

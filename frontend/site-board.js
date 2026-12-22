@@ -371,6 +371,8 @@ function setupBrandLogo(brand) {
 
 /** 抓工地清單並開始輪詢；失敗自動重試（冷開機時伺服器要 20~60 秒才起來） */
 async function initSites(brand) {
+  // 登入的人還沒選工務所：先選（大螢幕的權杖網址不問，由網址決定）
+  if (!WALL_KEY && await ensureProject(brand)) { location.reload(); return; }
   // 雲端固定視圖不需要工地清單：快照只含主場站一份，SITE_ID 只是路由
   // 佔位（雲端 board-data 忽略它、一律回快照），board-sites 也就不必打
   // ——省一次雲端資料庫喚醒，kiosk 免登入也不會卡在需登入的清單端點。
@@ -393,6 +395,7 @@ async function initSites(brand) {
   sites = fillableSites(sites, brand);
   const sel = document.getElementById('site');
   sel.innerHTML = sites.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  sel.disabled = sites.length < 2;      // 選了工務所就只有一個：當標題顯示，要換到首頁版頭切換
 
   // 預設工地：網址參數 > 上次選的 > 主場站 > 第一個
   const urlId = parseInt(new URLSearchParams(location.search).get('site_id'), 10);
@@ -415,7 +418,7 @@ async function initSites(brand) {
   pollTimer = setInterval(load, POLL_MS);
 }
 
-/** 雲端看板要看的工務所：網址 ?project= 優先，再來是首頁選的（「全部」＝不指定，伺服器給第一個）。 */
+/** 雲端看板要看的工務所：網址 ?project= 優先，再來是登入時選的（「全部」＝不指定，伺服器給第一個）。 */
 function wallProject() {
   const v = new URLSearchParams(location.search).get('project') || viewProject();
   return v && v !== 'ALL' ? v : '';
@@ -580,7 +583,7 @@ async function load() {
   const cctvP = loadCctvAlerts();
   // 雲端看板的資料含缺失／廠商／聯絡電話，以 ?k= 權杖驗證（大螢幕無登入）；
   // 已登入者不必帶，用 session 即可
-  // 雲端兩個以上工務所：看哪一個由網址 ?project=（大螢幕權杖網址）或首頁選的工務所決定，
+  // 雲端兩個以上工務所：看哪一個由網址 ?project=（大螢幕權杖網址）或登入時選的工務所決定，
   // 一律放進網址——回應快取以網址為鍵，換工務所才不會拿到另一個工務所五分鐘前的快取
   const qs = new URLSearchParams();
   if (WALL && WALL_KEY) qs.set('k', WALL_KEY);
@@ -612,11 +615,12 @@ async function load() {
   if (wfSig !== lastWfSig) { lastWfSig = wfSig; wfPer = 6; }
   const ctSig = JSON.stringify((d.board && d.board.config.contacts) || []);
   if (ctSig !== lastContactSig) { lastContactSig = ctSig; contactPer = 6; }
-  // 雲端：工地名由快照帶出，填進下拉當標題；兩個以上工務所時可切換
+  // 雲端：工地名由快照帶出，填進下拉當標題。看板上能換工務所的只有大螢幕的權杖網址，
+  // 以及選「全部」的管理員；其他人從首頁版頭切換
   if (WALL && d.board && d.board.site_name) {
     const sel = document.getElementById('site');
     const ps = d.projects || [];
-    if (ps.length > 1) {
+    if (ps.length > 1 && (WALL_KEY || !ps.some(p => p.primary === viewProject()))) {
       const sig = ps.map(p => p.primary + ':' + p.name).join('|') + '#' + d.project;
       if (sel.dataset.sig !== sig) {
         sel.dataset.sig = sig;
@@ -624,18 +628,16 @@ async function load() {
         sel.value = d.project;
         sel.disabled = false;
         sel.onchange = () => {
-          // 大螢幕網址帶的工務所跟著改（重新整理後還是這個）；登入的人同時記成首頁選的工務所
+          // 記在網址上（重新整理後還是這個），不改整個系統選的工務所
           const u = new URL(location.href);
-          if (u.searchParams.has('project') || WALL_KEY) {
-            u.searchParams.set('project', sel.value);
-            history.replaceState(null, '', u);
-          }
-          if (!WALL_KEY) setViewProject(sel.value);
+          u.searchParams.set('project', sel.value);
+          history.replaceState(null, '', u);
           load();
         };
       }
     } else {
       sel.innerHTML = `<option>${esc(d.board.site_name)}</option>`;
+      sel.disabled = true;
     }
   }
   // 版頭只放短字；完整時間放滑鼠提示。資料過期另有紅色警示條

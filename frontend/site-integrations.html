@@ -63,7 +63,7 @@ async function load() {
     return;
   }
   document.getElementById('scope').textContent = data.view_project
-    ? `目前只看首頁選的工務所；要看全部，回首頁選「全部」。` : '';
+    ? '目前只看選的工務所；要看全部，點最上面的工務所名稱選「全部工務所」。' : '';
   const all = data.projects.map(p => ({ code: p.primary, name: p.name }));
   document.getElementById('list').innerHTML = data.projects.length ? data.projects.map(p => `
     <div class="card">
