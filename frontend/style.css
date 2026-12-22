@@ -638,6 +638,14 @@ table.rec-table .act-btns a { display: inline-flex; }
   table.rec-table .act-btns { margin-top: var(--sp-2); }
 }
 
+/* 監視器各頁版頭有三、四顆按鈕：視窗窄時收起系統名稱、縮小按鈕，不要把字擠掉或折成兩行 */
+.topbar > a > button { white-space: nowrap; }
+@media (max-width: 1000px) {
+  .topbar:has(> a ~ a ~ a) { gap: var(--sp-2); }
+  .topbar:has(> a ~ a ~ a) .brand:has(.proj-chip) .sep, .topbar:has(> a ~ a ~ a) .brand:has(.proj-chip) .name { display: none; }
+  .topbar:has(> a ~ a ~ a) > a > button { padding: 8px 12px; }
+}
+
 @media (max-width: 640px) {
   .wrap { padding: var(--sp-5) var(--sp-4) var(--sp-8); }
   .topbar { padding: var(--sp-3) var(--sp-4); }
@@ -658,6 +666,11 @@ table.rec-table .act-btns a { display: inline-flex; }
   .brand .proj-chip .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .proj-menu { position: static; flex: 0 1 auto; min-width: 0; display: flex; }
   .proj-panel { left: var(--sp-4); right: var(--sp-4); width: auto; max-width: none; top: calc(100% + 4px); }
+  /* 按鈕多的頁面：工務所一列、按鈕一列 */
+  .topbar:has(> a ~ a) { flex-wrap: wrap; }
+  .topbar:has(> a ~ a) .brand { flex: 1 0 100%; }
+  .topbar:has(> a ~ a) .spacer { display: none; }
+  .topbar:has(> a ~ a) > a > button, .topbar:has(> a ~ a ~ a) > a > button { padding: 6px 7px; font-size: var(--fs-sm); }
   /* 手機輸入框維持 16px：小於 16px 時 iPhone 點下去會自動放大畫面 */
   input, select, textarea { font-size: 16px; }
 }

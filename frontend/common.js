@@ -27,7 +27,8 @@ async function loadBranding() {
 // 雲端沒有依工地的權限，這只是檢視範圍。登入時選一次、登出清掉，不留給下一個用這台電腦的人。
 // ---------------------------------------------------------------------------
 const VIEW_PROJECT_COOKIE = 'sops_project';
-let PAGE_PROJECT = viewProject();      // 這一頁載入時的工務所：別的分頁切走了，本頁內容仍是這個的
+// 這一頁載入時的工務所，載入後不變：別的分頁切走、或切換後按上一頁回來，本頁內容仍是這個的
+const PAGE_PROJECT = viewProject();
 
 function viewProject() {
   const m = document.cookie.match(/(?:^|;\s*)sops_project=([^;]*)/);
@@ -36,13 +37,11 @@ function viewProject() {
 
 function setViewProject(code) {
   document.cookie = `${VIEW_PROJECT_COOKIE}=${encodeURIComponent(code)}; path=/; max-age=31536000; SameSite=Lax`;
-  PAGE_PROJECT = code;
 }
 
 /** 登入、登出時清掉選擇：下次登入重新選，共用電腦不會沿用上一個人的工務所。 */
 function clearViewProject() {
   document.cookie = `${VIEW_PROJECT_COOKIE}=; path=/; max-age=0; SameSite=Lax`;
-  PAGE_PROJECT = '';
 }
 
 /** 可以切換工務所嗎：品牌設定列出兩個以上工務所（管理員才會拿到全部）。
@@ -178,14 +177,25 @@ function renderProjectChip(el, brand) {
          title="目前的工務所，點開可切換"><span class="n">${esc(name)}</span><span aria-hidden="true">▾</span></button></span>`);
   if (!filling) bindProjectMenu(el.querySelector('.proj-menu'), brand);
   // 別的分頁切走之後，這一頁的內容還是原來的工務所：說清楚，不要讓人看錯邊
-  const check = () => {
-    if (document.hidden || viewProject() === PAGE_PROJECT || el.querySelector('.proj-chip.stale')) return;
+  const check = e => {
+    if (viewProject() === PAGE_PROJECT) return;
+    // 切換後按上一頁：瀏覽器還原的是切換前的畫面，直接重新載入（提醒可能已先由 visibilitychange 換上，所以放最前面）
+    if (!filling && e && e.persisted) { location.reload(); return; }
+    if (document.hidden || el.querySelector('.proj-chip.stale')) return;
     const old = el.querySelector('.proj-menu') || el.querySelector('.proj-chip');
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'proj-chip stale';
-    b.textContent = '已在別的分頁切換，按此重新整理';
-    b.onclick = () => location.reload();
+    if (filling && PAGE_PROJECT) {
+      // 填到一半不能重新整理（簽名會掉、暫存也依工務所分開）：切回這張表的工務所就能接著填、送出
+      b.innerHTML = `<span class="n">切回「${esc(name)}」繼續填</span>`;
+      b.title = `已在別的分頁切換工務所；這張表屬於「${name}」，切回後再繼續填`;
+      b.onclick = () => { setViewProject(PAGE_PROJECT); b.replaceWith(old); };
+      toast(`已在別的分頁切換工務所。這張表屬於「${name}」，請先按最上面的按鈕切回，再繼續填。`, 7000);
+    } else {
+      b.textContent = '已在別的分頁切換，按此重新整理';
+      b.onclick = () => location.reload();
+    }
     old.replaceWith(b);
   };
   document.addEventListener('visibilitychange', check);

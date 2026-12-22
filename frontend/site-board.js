@@ -418,10 +418,18 @@ async function initSites(brand) {
   pollTimer = setInterval(load, POLL_MS);
 }
 
-/** 雲端看板要看的工務所：網址 ?project= 優先，再來是登入時選的（「全部」＝不指定，伺服器給第一個）。 */
+/** 雲端看板固定看的工務所＝登入時或版頭選的，看板上不能換。空字串＝看板上可以換：大螢幕的權杖網址、
+    選「全部」的管理員，以及選的工務所目前沒有看板資料（伺服器退回第一個，留著下拉才換得走）。 */
+function pickedProject() {
+  const v = viewProject();
+  if (WALL_KEY || !v || v === 'ALL') return '';
+  const ps = (DATA && DATA.projects) || [];
+  return ps.length && !ps.some(p => p.primary === v) ? '' : v;
+}
+
+/** 雲端看板要看的工務所：選好的優先（舊書籤的 ?project= 不能蓋過它），再來是網址；都沒有＝伺服器給第一個。 */
 function wallProject() {
-  const v = new URLSearchParams(location.search).get('project') || viewProject();
-  return v && v !== 'ALL' ? v : '';
+  return pickedProject() || new URLSearchParams(location.search).get('project') || '';
 }
 
 /** 品牌設定；失敗或非 2xx 一律回 null（看板照常，只是表頭少字） */
@@ -615,12 +623,15 @@ async function load() {
   if (wfSig !== lastWfSig) { lastWfSig = wfSig; wfPer = 6; }
   const ctSig = JSON.stringify((d.board && d.board.config.contacts) || []);
   if (ctSig !== lastContactSig) { lastContactSig = ctSig; contactPer = 6; }
+  // 看板管理打開現在看的這個工地：選「全部」時設定頁自己不知道看板停在哪一個
+  const boardSite = (WALL ? d.board && d.board.site_id : SITE_ID) || '';
+  document.getElementById('settingsLink').href = '/static/board-settings.html' + (boardSite ? '?site_id=' + boardSite : '');
   // 雲端：工地名由快照帶出，填進下拉當標題。看板上能換工務所的只有大螢幕的權杖網址，
   // 以及選「全部」的管理員；其他人從首頁版頭切換
   if (WALL && d.board && d.board.site_name) {
     const sel = document.getElementById('site');
     const ps = d.projects || [];
-    if (ps.length > 1 && (WALL_KEY || !ps.some(p => p.primary === viewProject()))) {
+    if (ps.length > 1 && !pickedProject()) {
       const sig = ps.map(p => p.primary + ':' + p.name).join('|') + '#' + d.project;
       if (sel.dataset.sig !== sig) {
         sel.dataset.sig = sig;

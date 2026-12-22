@@ -28,8 +28,9 @@
   .ov { position:absolute; left:0; right:0; padding:6px 10px; display:flex; justify-content:space-between; align-items:flex-start; gap:8px; pointer-events:none; }
   .ov.top { top:0; background:linear-gradient(rgba(0,0,0,.75), rgba(0,0,0,0)); }
   .ov.bottom { bottom:0; background:linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.82)); align-items:flex-end; }
-  .tile .name { font-size:16px; font-weight:600; text-shadow:0 1px 2px #000; }
-  .tile .name small { font-weight:400; color:#c9ced5; margin-left:6px; }
+  .tile .name { font-size:16px; font-weight:600; text-shadow:0 1px 2px #000; min-width:0; display:flex; align-items:baseline; white-space:nowrap; pointer-events:auto; }
+  .tile .name .t { min-width:0; overflow:hidden; text-overflow:ellipsis; }   /* 太長只截名稱，監視器編號一定看得到 */
+  .tile .name small { flex:none; font-weight:400; color:#c9ced5; margin-left:6px; }
   .badge { font-size:13px; padding:2px 8px; border-radius:4px; background:#2a2f37; color:#c9ced5; white-space:nowrap; }
   .badge.r3 { background:#e53935; color:#fff; }
   .badge.r2 { background:#ff9800; color:#1b1300; }
@@ -91,7 +92,7 @@ function tileHtml(c) {
       aria-label="${esc(c.label || c.camera)}，按一下放大">
     <img alt="${esc(c.label || c.camera)} 即時畫面">
     <div class="off">連線中…</div>
-    <div class="ov top"><span class="name">${esc(c.label || c.camera)}<small>${esc(c.camera)}</small></span>
+    <div class="ov top"><span class="name" title="${esc(c.label || c.camera)}（${esc(c.camera)}）"><span class="t">${esc(c.label || c.camera)}</span><small>${esc(c.camera)}</small></span>
       <span class="badge" data-role="badge">尚無判讀</span></div>
     <div class="ov bottom"><span class="hz" data-role="hz"></span>
       <span class="btns"><span class="age" data-role="age"></span><span data-role="acts"></span></span></div>

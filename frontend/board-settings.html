@@ -101,13 +101,14 @@ let seq = 0;   // 列的流水 id，只在本頁內有意義
     document.getElementById('cctvModeCard').classList.toggle('hidden', !(b && b.cctv_hazards));
   }).catch(() => {});
   const r = await API.get('/api/me');
-  if (!r.user) { location.href = '/static/index.html?next=' + encodeURIComponent(location.pathname); return; }
+  if (!r.user) { location.href = '/static/index.html?next=' + encodeURIComponent(location.pathname + location.search); return; }
 
   const sites = projectSites(await API.get('/api/board-sites'), await loadBranding());
   const sel = document.getElementById('site');
   sel.innerHTML = sites.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
-  // 只列目前工務所的工地；預設它的主場站（兩個以上工務所時），否則清單第一個
-  const picked = sites.find(s => s.code === viewProject());
+  // 只列目前工務所的工地；預設：從看板過來時看板停在的工地（?site_id=），再來是目前工務所的主場站，否則清單第一個
+  const fromBoard = parseInt(new URLSearchParams(location.search).get('site_id'), 10);
+  const picked = sites.find(s => s.id === fromBoard) || sites.find(s => s.code === viewProject());
   SITE_ID = picked ? picked.id : (sites.length ? sites[0].id : null);
   if (SITE_ID) sel.value = SITE_ID;
   sel.onchange = () => { SITE_ID = parseInt(sel.value, 10); load(); };
