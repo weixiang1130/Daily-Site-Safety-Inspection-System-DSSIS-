@@ -515,11 +515,12 @@ INGEST_TOKENS=vendor-a:<權杖>,vendor-b:<權杖>,vendor-c:<權杖>
 
 ### 公司名稱
 
-因 repo 公開，**公司名稱不寫在程式碼裡**，由 `/api/branding` 從環境變數提供：
+因 repo 公開，**公司名稱不寫在程式碼裡**，由 `/api/branding` 從設定提供。鍵名兩邊相同：
+地端寫在 `.env.onprem`（改完重啟服務），雲端設在 Netlify 的環境變數。
 
-```bash
-set BRAND_NAME=○○營造股份有限公司
-set BRAND_SHORT_NAME=○○營造
+```text
+BRAND_NAME=○○營造股份有限公司
+BRAND_SHORT_NAME=○○營造
 ```
 
 未設定時顯示中性的預設名稱。設定後版頭、頁面標題即為完整品牌。
