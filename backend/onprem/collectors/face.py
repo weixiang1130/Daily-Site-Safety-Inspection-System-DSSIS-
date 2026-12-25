@@ -34,7 +34,7 @@
     FACE_SOURCES      （選用）其他工務所各有一台裝置時，JSON 陣列：
                       [{"url":"http://主機","site_map":{"*":"BD10"}}]
                       FACE_URL＋FACE_SITE_MAP 是第一台；每台的門名對應各自寫。
-    FACE_MOA_*        （選用）用 mOA 雲考勤系統當門禁的工務所，見 collectors/face_moa.py；
+    FACE_MOA_*        （選用）用考勤雲系統當門禁的工務所，見 collectors/face_moa.py；
                       本程式每輪順便呼叫，彼此失敗互不影響。
 
 用法（在 backend/onprem 目錄下執行）

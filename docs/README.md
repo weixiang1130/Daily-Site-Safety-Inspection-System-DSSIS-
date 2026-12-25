@@ -12,25 +12,29 @@
 ```bash
 pip install -r backend/onprem/requirements-mssql.txt
 python backend/tools/create_db.py       # 在 SQL Server LocalDB 建立 SafetyOps 資料庫
-python -m app.seed --demo       # 匯入 28 張表模板 + 示範資料
+cd backend/onprem
+python -m app.seed --demo               # 匯入 28 張表模板 + 示範資料
 uvicorn app.main:app --host 0.0.0.0 --port 8010
 ```
+
+> 這是給全新電腦的。**已經有正式站（有 `.env.onprem`）的電腦不要照這段做**：會連到正式資料庫、塞入示範資料。
+> 要測試就跑 `backend\scripts\run_test_server.cmd 8010`，它用自己的資料庫與上傳資料夾。
 
 資料庫驅動依環境分開安裝，因為不同環境用不同資料庫：
 
 | 環境 | 安裝 | 說明 |
 |---|---|---|
 | 本機開發 / 公司內網 | `backend/onprem/requirements-mssql.txt` | SQL Server，需先裝 Microsoft ODBC Driver |
-| 雲端試辦 | `backend/onprem/requirements-postgres.txt` | PostgreSQL |
-| 快速試跑 | `requirements.txt` + `DB_BACKEND=sqlite` | 免驅動 |
+| 雲端（Netlify） | 不用裝 Python 套件 | 後端是 TypeScript，資料庫是 Netlify 內建的 Postgres |
+| 快速試跑 | `backend/onprem/requirements.txt` + `DB_BACKEND=sqlite` | 免驅動 |
 
-**部署到雲端請看 [DEPLOY.md](DEPLOY.md)**（Netlify 前端 + Python 後端的架構與步驟）。
+**部署到雲端請看 [DEPLOY.md](DEPLOY.md)**（前端、TypeScript 後端與資料庫都在 Netlify）。
 
 瀏覽器開 <http://localhost:8010>
 
 ### 預設帳號
 
-初始帳號由 `netlify/database/migrations/003_seed-master` 建立：
+初始帳號在雲端由 `netlify/database/migrations/003_seed-master` 建立，在地端由 `python -m app.seed` 建立：
 
 | 帳號 | 角色 |
 |---|---|
@@ -52,7 +56,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8010
 
 | 路徑 | 用途 | 對象 |
 |---|---|---|
-| `/frontend/index.html` | 登入 | 全部 |
+| `/static/index.html` | 登入 | 全部 |
 | `/static/home.html` | 首頁（今日填報、近期單據） | 現場 |
 | `/static/fill.html` | 自主檢查表填報（28 種） | 現場 |
 | `/static/coord.html` | 每日協議、巡視及處理紀錄表 | 現場 |
@@ -141,15 +145,16 @@ uvicorn app.main:app --host 0.0.0.0 --port 8010
 
 ## 工地環境與危害分級
 
-微型氣象站的數據由 `backend/cloud/functions/weather-poll.mts` 每 15 分鐘抓取一次，
-實際邏輯在 `backend/cloud/lib/weather.ts`。只抓「已連線」的測站，斷線的略過。
+微型氣象站的數據由 `backend/onprem/collectors/weather.py` 抓取：地端排程每 15 分鐘一次，
+雲端看板由 GitHub 排程跑同一支程式再推上去（見 `docs/工地看板雲端排程.md`）。
+只抓「已連線」的測站，斷線的略過。沒有自己測站的工務所可以借氣象署鄰近測站當參考（`weather_cwa.py`）。
 
 ### 危害等級為什麼自己算
 
 廠商平台本身有「危害等級」欄位，但實測（2026-08-19）在熱指數 49.4°C 的情況下
 仍回報 0。這比沒有數據更危險——工地看了會誤以為現場安全。
 
-因此本系統一律以自己的邏輯分級，門檻集中在 `backend/cloud/lib/hazard.ts`：
+因此本系統一律以自己的邏輯分級，門檻集中在 `backend/onprem/app/hazard.py`：
 
 | 指標 | 分界（注意／警戒／危險／極度危險） | 依據 |
 |---|---|---|
@@ -166,7 +171,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8010
 熱指數的單位確實是 °C，因為它是**體感溫度**——回答「感覺起來像幾度」。
 以實測值驗證：溫度 31.4 °C、濕度 75.3% 代入 NWS 迴歸式得 104.9 °F ＝ 40.5 °C，
 與廠商回報的 42.8 相近；若該數字是華氏，對應的會是 105 左右而非 42.8。
-上面的門檻 27／32／41／54 也正是 NWS 的 80／90／105／130 °F 換算而來。
+上面的門檻 26.7／32.2／40.6／54.4 也正是 NWS 的 80／90／105／130 °F 換算而來。
 
 但它和「溫度」並排、單位又同為 °C，很容易被誤讀成氣溫，因此標籤明確寫成
 「熱指數 體感」，並在滑鼠停留時說明。
@@ -193,31 +198,32 @@ uvicorn app.main:app --host 0.0.0.0 --port 8010
 
 ### 熱危害警示
 
-達第一級即在儀表板最上方顯示警示帶，內容取自指引附表二與附表三
-（`backend/cloud/lib/heat-guidance.ts`）：
+看板「環境監測」常駐一張熱危害卡片：熱指數、目前第幾級、該做的事。內容取自指引附表二與附表三
+（`backend/onprem/app/heat_guidance.py`）：
 
-- **本級重點**：這一級相較前一級「多」要求的事。八項每級都要做的基本措施
-  不列在牆上——全列出來反而看不出這一級的重點，完整清單留給彈出提醒。
-- **操作要點**：指引裡有明確數字的幾件事（補水頻率、重體力作業休息時間）。
-- **注意**：附表二備註三規定陽光直照或穿不透氣防護衣應提升一級，
+- **該做的事**：指引裡有明確數字的幾件事（補水頻率、重體力作業休息時間）。
+  每級都要做的基本措施不列在牆上——全列出來反而看不出重點。
+- **日曬下視同第幾級**：附表二備註三規定陽光直照或穿不透氣防護衣應提升一級，
   這裡直接算出會提升到第幾級。工地戶外作業多屬前者，只顯示現值會讓現場低估；
   但是否成立要由現場認定，因此並列而不直接取代判定結果。
 
-等級**上升**時另外彈出提醒，列出該級全部應辦措施。只在上升時彈出——維持在
-同一級還一直跳，很快就沒有人會看。牆上沒有人會去關掉它，因此 40 秒後自動收起。
+- **可能日曬作業**：第二級以上時，從當天出工挑出可能在日曬下作業的廠商，提醒優先輪休、補水。
 
-未達第一級時警示帶完全不顯示。常態顯示的警示會被當成背景而失去作用。
+第三級以上另外排到最下方「安全佈告」跑馬燈的最前面。低溫與噪音的卡片做法相同
+（`cold_guidance.py`、`noise_guidance.py`）。
 
 ### 人員進出人次
 
-由 `backend/cloud/functions/headcount-poll.mts` 每 10 分鐘抓取一次，
-邏輯在 `backend/cloud/lib/headcount.ts`。
+地端依工務所用的門禁分三支收集程式（`backend/onprem/collectors/`）：人臉辨識裝置 `face.py`
+與考勤雲門禁 `face_moa.py` 每 5 分鐘一次，門禁資料庫 `access.py` 每 30 分鐘一次。
+雲端看板在讀取時向第一個工務所的人臉辨識裝置取，其他工務所不顯示。
 
-**只取彙總數字（在場、今日進場、今日出場），不取進出明細。** 明細裡有姓名、
+**資料庫只存彙總數字（在場、今日進場、今日出場），不存進出明細。** 明細裡有姓名、
 員工編號、所屬廠商與人臉辨識紀錄，屬於個人資料；戰情室要回答的是「現場有
 多少人」而不是「是誰」，沒有存進來的資料就不會外洩，也不必為它另外做保護。
+考勤雲門禁沒有彙總數字可讀，要讀當天的刷臉紀錄自己算：姓名與照片一律不寫入、不記錄。
 
-在場人數放在指標列的最前面——緊急應變時要先知道現場還有多少人。
+在場人數放在看板「本日出工」的左下（此刻在場）——緊急應變時要先知道現場還有多少人。
 
 > **待廠商處理**：該看板服務目前沒有任何存取控制，任何人知道網址就能取得
 > 上述個資。已列入待與廠商釐清事項。
@@ -341,35 +347,34 @@ curl http://localhost:8010/api/health # 確認目前連到哪個資料庫
 
 ## 部署
 
-### 階段一：公有雲試辦（現況）
+### 階段一：公有雲試辦（交給資訊處之前照常使用）
 
-任何可跑 Python 的雲端主機／容器皆可：
-
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8010 --workers 2
-```
-
-- `uploads/` 需掛載持久化磁碟（照片、簽名圖、產出的 PDF）
-- PDF 中文字型嵌入 `backend/onprem/assets/fonts/NotoSansTC-Regular.ttf`；字型檔不在才退回 reportlab 內建的 `MSung-Light`
-- 前端不依賴任何 CDN，內網離線環境也能用
+整套跑在 Netlify：前端靜態檔、TypeScript 函式、Postgres 資料庫、照片與 PDF 的 Blobs。
+步驟與環境變數見 [DEPLOY.md](DEPLOY.md)。
 
 ### 階段二：搬回公司內網
 
+- 照片、簽名圖、PDF 放資料根目錄 `DATA_DIR`（沒設就在 `backend/onprem/uploads/`），要納入備份
+- PDF 中文字型嵌入 `backend/onprem/assets/fonts/NotoSansTC-Regular.ttf`；字型檔不在才退回 reportlab 內建的 `MSung-Light`
+- 前端不依賴任何 CDN，內網離線環境也能用
+
 **現況（2026-11-10）**：決定全部搬回內網、暫不對外發布。雲端的填報 API 已全部搬進內網，測試站驗收與本機切換演練都通過；正式站靠 `FORMS_ONPREM` 關著入口，設成 `true` 才打開簽核、已填單據、出工資料庫與系統管理。程式已整理成資訊處可直接部署的型態（單一設定檔、程式與資料分開、上線組態守衛、服務帳號開機啟動、部署包＋MIS02），給資訊處的手冊是 `docs/資訊處部署手冊.md`；切換與退回用 `backend/scripts/cutover.ps1`。剩常駐主機、SQL Server Express、HTTPS 憑證與 ERP 正式帳號要資訊處處理。評估見 `docs/地端正式部署評估.md`，進度與切換清單見 `docs/搬回內網進度.md`，架構圖在 `docs/架構圖/`。
 
-**雲端在交付前照常使用（2026-12-16 重新部署）**：雲端版拿掉監視器與判讀，可填報兩個工務所（Netlify 與 GitHub 排程都設 `PROJECTS`），登入後先選要看的工務所、要換從版頭切換，清單、缺失概況與看板依工務所分開；新工務所要雲端也開時，步驟見 `docs/新工地串接開辦.md`。
+**雲端在交付前照常使用（最近一次部署 2026-12-22）**：雲端版拿掉監視器與判讀，可填報兩個工務所（Netlify 與 GitHub 排程都設 `PROJECTS`），登入後先選要看的工務所、要換從版頭切換，清單、缺失概況與看板依工務所分開；新工務所要雲端也開時，步驟見 `docs/新工地串接開辦.md`。
 
-資料庫與權杖只需改環境變數：
+資料庫、金鑰與權杖都寫在 `.env.onprem`（由範本 `.env.onprem.example` 複製，不用環境變數），改完重啟服務：
 
-```bash
-set MSSQL_SERVER=SRV-DB01
-set MSSQL_DATABASE=SafetyOps
-set SECRET_KEY=<請自行產生>
-set INGEST_TOKENS=vendor-a:<權杖>,vendor-b:<權杖>,vendor-c:<權杖>
+```text
+MSSQL_SERVER=SRV-DB01
+MSSQL_DATABASE=SafetyOps
+SECRET_KEY=<請自行產生>
+INGEST_TOKENS=vendor-a:<權杖>,vendor-b:<權杖>,vendor-c:<權杖>
 ```
 
+`INGEST_TOKENS` 是設備廠商推資料進來用的（範本沒有列，要用時自己加一行）；沒設就停用那個端點。
+
 使用帳密而非 Windows 驗證時，直接給完整連線字串 `DATABASE_URL`。
-完整設定項見 `.env.example`。
+完整設定項見 `.env.onprem.example`，逐鍵說明見 `docs/資訊處部署手冊.md`。
 
 ### 公司 AD 帳號登入（地端）
 
@@ -436,8 +441,8 @@ set INGEST_TOKENS=vendor-a:<權杖>,vendor-b:<權杖>,vendor-c:<權杖>
     監視器確認時存的照片檔名有規則、對不到就不給；其他對不到紀錄的照片與簽名檔名是隨機 12 碼，
     只有看得到那張單的人拿得到網址，照常給。
   - 內網免登入模式（`PUBLIC_DASHBOARD=true`，不建議）的匿名看板維持全部可看。
-  - ERP 唯讀帳號的**密碼放 Windows 使用者變數 `FINOPS_PWD`**，不寫進 `.env.onprem` 或任何檔案；
-    設好或改了之後要重新啟動 SafetyOps-Server 排程（舊的程序拿不到新變數）。
+  - ERP 唯讀帳號的密碼：**正式主機寫在 `.env.onprem` 的 `ERP_DB_PASS`**（安裝腳本把設定檔權限限制成只有服務帳號與管理員）；
+    開發筆電才放 Windows 使用者變數 `FINOPS_PWD`，不寫進檔案。設好或改了之後都要重新啟動 SafetyOps-Server。
 - **開通帳號**（公司 AD 帳號一律用指令；`FORMS_ONPREM=true` 時的系統管理頁只管工地、廠商與本機帳號密碼）：
   ```
   cd backend/onprem
@@ -550,28 +555,21 @@ python backend/tools/deidentify.py --check      # 手動掃描
 
 ```
 safety-ops/
-├─ app/
-│  ├─ main.py      FastAPI 路由（填報、缺失、儀表板、對外 API）
-│  ├─ db.py        SQLAlchemy 資料模型
-│  ├─ auth.py      帳密驗證（本機帳密／公司 AD）
-│  ├─ ad_users.py  開通公司 AD 帳號、查自動判定結果（指令）
-│  ├─ erp_authz.py 依人員資料＋ERP 權限自動判定角色與工地
-│  ├─ winauth.py   Windows 自動登入（NTLM 握手、防中繼）
-│  ├─ serve.py     啟動伺服器（有憑證就走 HTTPS）
-│  ├─ pdf.py       PDF 產出（reportlab，內建中文 CID 字型）
-│  └─ seed.py      初始化：匯入 28 張表模板、建立示範資料
-├─ backend/data/forms.json 28 張檢查表定義（由 backend/tools/extract_forms.py 產生）
-├─ static/         前端網頁（無框架、無 CDN）
-├─ tools/
-│  ├─ extract_forms.py   從自主檢查表 docx 範本重新抽取表單定義
-│  ├─ create_db.py       建立 SQL Server 資料庫
-│  ├─ inspect_db.py      檢視實際 DDL 與資料
-│  └─ deidentify.py      去識別化掃描 / 置換 / 還原
-├─ .githooks/pre-commit  commit 前自動執行去識別化掃描
-├─ uploads/              照片、簽名圖、產出的 PDF（不進版控）
-├─ API_SPEC.md           給設備廠商的 API 串接規格
-└─ DEIDENTIFICATION.md   去識別化規範與變更紀錄
+├─ frontend/                    前端網頁（無框架、無 CDN；雲端與地端共用）
+├─ backend/
+│  ├─ onprem/                   地端服務（FastAPI＋SQL Server）與收集程式
+│  ├─ cloud/                    雲端函式（Netlify，TypeScript）
+│  ├─ cloud-runner/             GitHub 排程跑的收集與推送
+│  ├─ tools/                    建庫、匯入、打包、測試、去識別化等工具
+│  ├─ scripts/                  啟動、安裝、切換腳本
+│  └─ data/                     forms.json（28 張檢查表定義）等資料
+├─ netlify/database/migrations/ 雲端資料庫結構
+├─ .github/workflows/           雲端看板的資料排程
+├─ .githooks/pre-commit         commit 前自動執行去識別化掃描
+└─ docs/                        文件
 ```
+
+每個檔案做什麼見 [專案結構.md](專案結構.md)。
 
 ### 檢查表範本更新時
 
@@ -579,6 +577,7 @@ safety-ops/
 
 ```bash
 python backend/tools/extract_forms.py "<新版 docx 路徑>"
+cd backend/onprem
 python -m app.seed
 ```
 

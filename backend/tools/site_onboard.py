@@ -47,6 +47,25 @@ MARK = {"ok": "正常", "warn": "要看", "unset": "未設定", "missing": "缺"
 # ---------------------------------------------------------------------------
 # 設定檔編輯：只動指定的那幾行，其他行（註解、順序、BOM、換行）原樣保留
 # ---------------------------------------------------------------------------
+def copy_acl(src: Path, dst: Path) -> bool:
+    """把 src 的存取權限套到 dst，回傳有沒有套成功。
+
+    Windows 的新檔吃所在資料夾的權限，不會帶上原檔單獨收緊的那一份（正式主機的設定檔只給
+    管理員與服務帳號讀），備份因此可能比原檔好讀。cutover.ps1 的 Backup-EnvFile 是同一件事。"""
+    if os.name != "nt":
+        return True
+    try:
+        import win32security as ws
+        sd = ws.GetNamedSecurityInfo(str(src), ws.SE_FILE_OBJECT, ws.DACL_SECURITY_INFORMATION)
+        what = ws.DACL_SECURITY_INFORMATION
+        if sd.GetSecurityDescriptorControl()[0] & ws.SE_DACL_PROTECTED:   # 原檔不繼承資料夾，備份也不繼承
+            what |= ws.PROTECTED_DACL_SECURITY_INFORMATION
+        ws.SetNamedSecurityInfo(str(dst), ws.SE_FILE_OBJECT, what, None, None, sd.GetSecurityDescriptorDacl(), None)
+        return True
+    except Exception:                               # noqa: BLE001（沒裝 pywin32、沒有權限都一樣：提示就好）
+        return False
+
+
 class EnvFile:
     def __init__(self, path: Path):
         self.path = path
@@ -89,7 +108,12 @@ class EnvFile:
         backup_dir.mkdir(parents=True, exist_ok=True)
         bak = backup_dir / f"{self.path.name}.{datetime.now():%Y%m%d_%H%M%S}.bak"
         if self.path.exists():
-            shutil.copy2(self.path, bak)
+            # 先建空檔、套好權限再寫內容：備份含帳密，不能有一刻是資料夾那種較寬的權限
+            bak.touch()
+            if not copy_acl(self.path, bak):
+                print(f"注意：備份 {bak} 套不上設定檔原本的存取權限，裡面有帳密，請手動限制或刪除", file=sys.stderr)
+            shutil.copyfile(self.path, bak)
+            shutil.copystat(self.path, bak)
         # 直接覆寫原檔、不用「寫暫存檔再換名」：換名會讓設定檔改吃資料夾的權限，
         # 資訊處替設定檔單獨收緊的存取權限（ACL）會被洗掉。中途失敗有上面的備份可還原
         with open(self.path, "r+b" if self.path.exists() else "wb") as f:

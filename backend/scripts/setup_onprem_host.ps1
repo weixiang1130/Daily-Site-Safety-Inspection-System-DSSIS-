@@ -312,7 +312,7 @@ if ($CheckOnly) {
     foreach ($old in 'SafetyOps-Sync-AM', 'SafetyOps-Sync-PM') {
         if (Get-ScheduledTask -TaskName $old -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskName $old -Confirm:$false
-            Say-Warn " 已移除舊排程 $old（改為每日 10:00 一次）"
+            Say-Warn " 已移除舊排程 $old（改為每日 18:00 一次）"
         }
     }
     # 2026-11-05 退役的排程：快照推送備援（雲端看板改由 GitHub Actions 供資料）

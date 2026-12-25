@@ -34,11 +34,21 @@ os.environ["DB_BACKEND"] = "sqlite"
 os.environ["DATABASE_URL"] = "sqlite:///" + TMP_DB.replace("\\", "/")
 
 _URL = re.compile(r"https?://[^\s）)」]+")
+# 連線層的錯誤（網域解析失敗、逾時、連線被拒）只帶「with url: /macros/s/…/exec?token=…」，沒有網域，
+# 上面那條遮不到；但出工來源光有這段路徑與通行碼就能下載。另外兩條是同一段路徑、參數單獨出現時的保險
+_BARE_URL = [
+    (re.compile(r"(with url: )\S+"), r"\1<網址已隱藏>"),
+    (re.compile(r"/(?:macros|spreadsheets)/[^\s）)」\"']+"), "<網址已隱藏>"),
+    (re.compile(r"\b(token|authorization|user_content_key)=[^\s&）)」\"']+", re.I), r"\1=<已隱藏>"),
+]
 
 
 def redact(msg) -> str:
-    """隱去網址。GitHub 只遮蔽與 Secret 完全相同的字串，轉換過的網址遮不到。"""
-    return _URL.sub("<網址已隱藏>", str(msg))
+    """隱去網址（含只剩路徑、參數的片段）。GitHub 只遮蔽與 Secret 完全相同的字串，轉換過的網址遮不到。"""
+    s = _URL.sub("<網址已隱藏>", str(msg))
+    for rx, to in _BARE_URL:
+        s = rx.sub(to, s)
+    return s
 
 
 def utf8_stdio() -> None:

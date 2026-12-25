@@ -227,7 +227,7 @@ addEventListener('resize', fitGrid);
   startAll();
   setInterval(tickAges, 1000);
   await loadAlerts();
-  setInterval(loadAlerts, 60 * 1000);                 // 判讀每 30 分鐘一輪，一分鐘看一次就夠
+  setInterval(loadAlerts, 60 * 1000);                 // 判讀一天 4 次，一分鐘看一次就夠
 })();
 </script>
 </body>

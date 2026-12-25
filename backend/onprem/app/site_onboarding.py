@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from . import projects
 from .db import CctvSnapshot, DeviceReading, PlannedTask, Site, WorkLog
-from .deps import get_db, need_login
+from .deps import forms_onprem, get_db, need_login
 
 # 超過這麼久沒有新資料就標「停了」（只是提醒：週日沒出工、沒截圖是正常的）
 STALE = {"cctv": timedelta(days=2), "people": timedelta(days=1), "env": timedelta(hours=3),
@@ -165,12 +165,14 @@ def status(db: Session, only: Optional[str] = None) -> dict:
         # 工地與填報
         missing = sorted(c for c in codes if c not in sites)
         inactive = sorted(c for c in codes if c in sites and not sites[c].active)
+        # 切換到內網填報前，工地主檔的正本在雲端（只在內網啟用會被 18:00 同步蓋回）；切換後同步停用，改在內網做
+        where = "在內網的系統管理{}" if forms_onprem() else "在雲端的系統管理{}，等每天 18:00 同步帶回"
         if missing:
             items.append({"key": "sites", "state": "missing",
-                          "detail": f"資料庫沒有工地 {'、'.join(missing)}（要先在工地管理新增，等同步帶回）"})
+                          "detail": f"資料庫沒有工地 {'、'.join(missing)}（要先{where.format('新增')}）"})
         elif inactive:
             items.append({"key": "sites", "state": "warn",
-                          "detail": f"{'、'.join(inactive)} 未啟用：填報選單看不到（在工地管理啟用）"})
+                          "detail": f"{'、'.join(inactive)} 未啟用：填報選單看不到（{where.format('啟用')}）"})
         else:
             items.append({"key": "sites", "state": "ok", "detail": f"{len(codes)} 個工地都已啟用"})
         # 四種設定＋資料的來源

@@ -58,10 +58,13 @@ python backend/tools/deidentify.py --apply <被標記的檔案>
 # 3. 再掃一次，確認乾淨
 python backend/tools/deidentify.py --check
 
-# 4. 更新本文件的「變更紀錄」
+# 4. 只加這次要提交的檔再 commit。不要用 git add -A：暫存檔、圖片這類掃描看不出來的東西會一起進去
+git add <檔案路徑> ...
+git commit -m "..."
 
-# 5. commit & push
-git add -A && git commit -m "..." && git push
+# 5. 要推 origin（公開 repo）時才做：先在本文件的「變更紀錄」加一列並提交，再推
+#    推 origin ＝ 雲端正式站立刻部署，一定要先取得同意
+git push origin main
 ```
 
 首次 clone 後需先啟用 hook（`core.hooksPath` 不會隨 repo 帶過來）：
@@ -119,7 +122,7 @@ repo 中的預設值一律為中性名稱。
 
 ## 六、變更紀錄
 
-每次推送 GitHub 時追加一列。
+每次推 origin（公開 repo）時追加一列。
 
 | 日期 | 內容 | 去識別化掃描 |
 |---|---|---|

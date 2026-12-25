@@ -55,6 +55,18 @@ def text():
     return ENVF.read_bytes()
 
 
+def dacl(p) -> str:
+    """檔案的存取權限（SDDL 字串）；D:P 開頭＝不繼承資料夾。"""
+    import win32security as ws
+    sd = ws.GetNamedSecurityInfo(str(p), ws.SE_FILE_OBJECT, ws.DACL_SECURITY_INFORMATION)
+    return ws.ConvertSecurityDescriptorToStringSecurityDescriptor(sd, ws.SDDL_REVISION_1, ws.DACL_SECURITY_INFORMATION)
+
+
+if os.name == "nt":        # 比照正式主機：設定檔不繼承資料夾的權限，只給管理員與自己（setup_onprem_host.ps1）
+    subprocess.run(["icacls", str(ENVF), "/inheritance:r", "/grant:r", "*S-1-5-32-544:F",
+                    f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}:F"], capture_output=True, check=True)
+
+
 # ---- 新增工務所 ----
 code, out = run("add-project", "E2E-OB2", "--dry-run")
 check(code == 0 and "[試算]" in out and text() == b"\xef\xbb\xbf" + ORIG.encode("utf-8"), "試算不寫入")
@@ -66,6 +78,9 @@ check('PROJECTS={"E2E-OB2":{}}' in raw.decode("utf-8-sig"), "PROJECTS 新增不�
 check("重開服務" in out and "PROJECTS" in out, "提示要重開服務")
 baks = list((TMP / "bak").glob("*.bak"))
 check(len(baks) == 1 and baks[0].read_bytes() == b"\xef\xbb\xbf" + ORIG.encode("utf-8"), "寫入前備份原檔")
+if os.name == "nt":
+    check(dacl(ENVF).startswith("D:P") and dacl(baks[0]) == dacl(ENVF), "備份沿用設定檔收緊過的存取權限")
+    check(dacl(ENVF).startswith("D:P") and "套不上" not in out, "寫入後設定檔的權限不變、沒有誤報")
 code, out = run("add-project", "E2E-OB1")
 check(code != 0 and "已經在某個工務所" in out, "已在工務所裡的代碼不能再加")
 code, out = run("add-project", "E2E-OB3", "--site", "E2E-OB4:B棟")
