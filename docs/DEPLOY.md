@@ -20,6 +20,8 @@
    └──────────────────────────────────────┘
 ```
 
+![雲端架構：填報、看板、GitHub 排程、地端同步](架構圖/職安填報系統_1雲端架構_2026-12-17.png)
+
 Netlify Functions 只支援 Node.js / TypeScript，因此後端以 TypeScript 撰寫。
 `backend/onprem/` 底下的 Python 版保留作為**公司內網（SQL Server）的部署目標**，
 兩者共用同一份資料模型與 API 契約。

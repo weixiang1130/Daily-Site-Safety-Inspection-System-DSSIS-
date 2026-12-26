@@ -94,6 +94,8 @@ python backend/tools/deidentify.py --restore API_SPEC.md -o API_SPEC.internal.md
 `.gitignore` 已排除下列項目，新增內容時請一併確認：
 
 - `deid_rules.local.json` —— 還原金鑰
+- 圖片：`deidentify.py` 看不到圖裡的字。`docs/畫面/` 只放示範資料的截圖，監視器畫面一律用手繪示意圖，不放真的；
+  新圖或重截的圖，提交前要逐張打開看過（公司標誌、工地與人名、網址列、帳號）
 - `uploads/` —— 使用者上傳的照片、手寫簽名圖、產出的 PDF（全部含個資）
 - `*.db` —— 資料庫檔案
 - `*.docx` / `*.pdf` —— 公司內部文件、原始表單範本、紙本掃描件

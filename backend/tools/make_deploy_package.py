@@ -68,6 +68,9 @@ INCLUDE = [
     "docs/監視器危害辨識.md",
     "docs/新工地串接開辦.md",
     "docs/搬回內網進度.md",
+    # 上面幾份文件內嵌的圖（示範資料的畫面、架構圖），少了會變破圖
+    "docs/畫面/",
+    "docs/架構圖/",
 ]
 # 就算在 INCLUDE 範圍內也不放
 EXCLUDE = re.compile(r"(^|/)(\.env\.onprem$|連線設定\.env$|.*\.local\.[^/]+$|Dockerfile$|site_runner\.py$)")
