@@ -505,18 +505,34 @@ td.amt, th.amt { text-align: right; }
 
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: var(--sp-6);
+  inset: auto auto var(--sp-6) 50%;      /* margin、border、寬高一併寫：蓋掉瀏覽器給 popover 的預設 */
+  margin: 0;
+  border: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 32px));
   transform: translateX(-50%);
   z-index: 90;
+  pointer-events: none;                  /* 只是訊息：底下的按鈕照樣點得到 */
   padding: 12px 22px;
   background: var(--slate-800);
   color: #fff;
-  border-radius: var(--radius-pill);
+  border-radius: 23px;                   /* 一行時是膠囊，兩行以上是圓角方塊 */
   font-size: 15px;
   font-weight: 600;
   box-shadow: var(--shadow-toast);
   animation: fade-up var(--ease-slow) ease both;
+}
+/* 填報頁底部有黏住的進度列（右邊是「前往簽核」）：提示放在它上面 */
+body:has(.progress:not(.hidden)) .toast { bottom: calc(76px + var(--sp-3)); }
+/* 雲端平台免費方案會在每頁右下角加一個標章（約寬 200、高 78），蓋在所有東西上面：讓我們的按鈕避開它。
+   只在標章存在時生效，內網版沒有標章、版面不變 */
+body:has(> #nl-badge-frame):not(:has(.progress:not(.hidden))) { padding-bottom: 88px; }
+body:has(> #nl-badge-frame) .progress { padding-right: 232px; }
+@media (max-width: 760px) {
+  body:has(> #nl-badge-frame) .progress { padding-right: var(--sp-5); padding-bottom: 88px; }
+  body:has(> #nl-badge-frame) .toast { bottom: 100px; }
+  body:has(> #nl-badge-frame):has(.progress:not(.hidden)) .toast { bottom: 168px; }
 }
 @keyframes fade-up {
   from { opacity: 0; transform: translate(-50%, 4px); }

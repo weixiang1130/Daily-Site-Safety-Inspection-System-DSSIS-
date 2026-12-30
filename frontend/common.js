@@ -396,11 +396,25 @@ const API = {
   }
 };
 
+/** 畫面下方的提示。一次只留一則；點擊會穿過去，不會擋住底下的送出鈕（樣式在 style.css 的 .toast）。 */
 function toast(msg, ms = 2600) {
+  document.querySelectorAll('.toast').forEach(x => x.remove());
   const d = document.createElement('div');
   d.className = 'toast';
+  d.setAttribute('role', 'status');
   d.textContent = msg;
   document.body.appendChild(d);
+  // 開著的對話框（showModal，例如簽名視窗）在最上層，一般元件會被壓在它後面，看起來像按了沒反應
+  if (d.showPopover) {
+    d.popover = 'manual';
+    d.showPopover();
+  } else {                               // 舊版瀏覽器：掛進對話框裡；對話框關掉時搬回頁面，訊息才不會跟著不見
+    const dlg = document.querySelector('dialog[open]');
+    if (dlg) {
+      dlg.appendChild(d);
+      dlg.addEventListener('close', () => { if (d.isConnected) document.body.appendChild(d); }, { once: true });
+    }
+  }
   setTimeout(() => d.remove(), ms);
 }
 
