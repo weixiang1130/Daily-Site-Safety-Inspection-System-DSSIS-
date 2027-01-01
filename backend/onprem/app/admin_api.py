@@ -15,6 +15,7 @@ from .auth import AD_AUTO_MARK, AD_PASSWORD_MARK, current_user, hash_password
 from .db import (CctvHazardCheck, Coordination, Finding, Inspection, Signature, Site, User,
                  Vendor)
 from .deps import get_db, need_forms_onprem, need_login
+from .vendors import create_vendor, vendors_named
 
 
 def _admin_only(request: Request):
@@ -107,13 +108,20 @@ def admin_site_update(site_id: int, payload: dict = Body(...), db: Session = Dep
 def admin_vendor_upsert(payload: dict = Body(...), db: Session = Depends(get_db)):
     code = _text(payload.get("code"), 32)
     name = _text(payload.get("name"), 128)
-    if not code or not name:
-        raise HTTPException(status_code=400, detail="廠商代碼與名稱必填")
-    v = db.query(Vendor).filter(Vendor.code == code).first()
-    if v is None:
-        v = Vendor(code=code)
-        db.add(v)
-    v.name = name
+    if not name:
+        raise HTTPException(status_code=400, detail="廠商名稱不可空白")
+    same = next(iter(vendors_named(db, name)), None)
+    if same and same.code != code and same.active:
+        raise HTTPException(status_code=409,
+                            detail=f"「{same.name}」已經有了（{same.code}），不用再新增")
+    if not code:                         # 停用過的同一家恢復原本那筆，否則依序編號
+        v = same or create_vendor(db, name)
+    else:
+        v = db.query(Vendor).filter(Vendor.code == code).first()
+        if v is None:
+            v = Vendor(code=code)
+            db.add(v)
+        v.name = name
     v.active = True
     db.commit()
     return {"ok": True, "vendor": {"id": v.id, "code": v.code, "name": v.name}}
@@ -129,6 +137,12 @@ def admin_vendor_update(vendor_id: int, payload: dict = Body(...),
         name = _text(payload["name"], 128)
         if not name:
             raise HTTPException(status_code=400, detail="廠商名稱不可空白")
+        # 只在真的改名時擋：已經重複的那幾筆，按儲存不該跳錯誤
+        if name.lower() != (v.name or "").strip().lower():
+            same = next((x for x in vendors_named(db, name) if x.active and x.id != v.id), None)
+            if same:
+                raise HTTPException(status_code=409,
+                                    detail=f"「{same.name}」已經有了（{same.code}），不能改成同名")
         v.name = name
     if payload.get("active") is not None:
         v.active = _bool(payload["active"])

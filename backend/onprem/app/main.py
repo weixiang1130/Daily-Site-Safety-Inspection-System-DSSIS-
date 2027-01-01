@@ -38,6 +38,7 @@ from .hazard import (LEVEL_LABEL, level_of, station_level,  # noqa: E402
 from .heat_guidance import heat_guidance
 from .cold_guidance import YELLOW as COLD_AT, cold_guidance  # noqa: E402
 from .noise_guidance import noise_guidance, period_alarms
+from .vendors import create_vendor, vendors_named
 from .work_hazards import guide_of, hazards_of
 from . import cctv, cctv_hazards, cctv_library, projects, site_scope
 from .db import (
@@ -807,9 +808,7 @@ def resolve_vendor(payload: dict = Body(...), db: Session = Depends(get_db),
         raise HTTPException(400, "廠商名稱過長")
 
     # 比對時忽略大小寫與前後空白，避免同一家廠商因輸入差異被建成兩筆
-    existing = next(
-        (v for v in db.query(Vendor).all() if v.name.strip().lower() == name.lower()),
-        None)
+    existing = next(iter(vendors_named(db, name)), None)
     if existing:
         if not existing.active:
             existing.active = True
@@ -817,11 +816,7 @@ def resolve_vendor(payload: dict = Body(...), db: Session = Depends(get_db),
         return {"id": existing.id, "code": existing.code, "name": existing.name,
                 "created": False}
 
-    v = Vendor(code=f"TMP-{uuid.uuid4().hex[:12]}", name=name, active=True)
-    db.add(v)
-    db.commit()
-    v.code = f"V{v.id:03d}"
-    db.commit()
+    v = create_vendor(db, name)
     return {"id": v.id, "code": v.code, "name": v.name, "created": True}
 
 

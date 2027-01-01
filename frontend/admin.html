@@ -6,6 +6,15 @@
 <title>系統管理</title>
 <link rel="stylesheet" href="/static/brand.css">
 <link rel="stylesheet" href="/static/style.css">
+<style>
+/* 廠商每列兩顆按鈕：電腦並排；手機上下排，名稱欄才看得到完整名稱 */
+.v-act { white-space: nowrap; }
+@media (max-width: 640px) {
+  .v-act { width: 1%; }
+  .v-act button { display: block; padding: 6px 12px; min-height: 40px; }
+  .v-act button + button { margin-top: 6px; }
+}
+</style>
 </head>
 <body>
 <div class="topbar">
@@ -70,7 +79,7 @@
 
 <script src="/static/common.js"></script>
 <script>
-let me = null;
+let me = null, VENDORS = [];
 
 (async () => {
   renderBrand('system_name');
@@ -114,13 +123,15 @@ async function load() {
       </tr>`).join('')}</tbody>
     </table></div>`).join('');
 
+  VENDORS = vendors;
   document.getElementById('vendors').innerHTML = `
     <div class="table-scroll"><table>
       <thead><tr><th>代碼</th><th>廠商名稱</th><th></th></tr></thead>
       <tbody>${vendors.map(v => `<tr>
         <td class="num">${esc(v.code)}</td>
         <td><input type="text" value="${esc(v.name)}" id="vn-${v.id}"></td>
-        <td><button class="ghost" onclick="saveVendor(${v.id})">儲存</button></td>
+        <td class="v-act"><button class="ghost" onclick="saveVendor(${v.id})">儲存</button>
+          <button class="ghost" onclick="stopVendor(${v.id})">停用</button></td>
       </tr>`).join('')}</tbody>
     </table></div>`;
 }
@@ -144,6 +155,16 @@ async function saveVendor(id) {
   } catch (e) { toast('儲存失敗：' + e.message); }
 }
 
+async function stopVendor(id) {
+  const v = VENDORS.find(x => x.id === id);
+  if (!v || !confirm(`停用「${v.name}」（${v.code}）？\n\n之後不會出現在廠商清單，已填的單據不受影響。`)) return;
+  try {
+    await API.post(`/api/admin/vendors/${id}`, { active: false });
+    toast(`已停用 ${v.name}（${v.code}）`);
+    await load();
+  } catch (e) { toast('停用失敗：' + e.message); }
+}
+
 document.getElementById('addSite').onclick = async () => {
   const name = document.getElementById('nsName').value.trim();
   if (!name) { toast('請填工地名稱'); return; }
@@ -163,15 +184,17 @@ document.getElementById('addSite').onclick = async () => {
 document.getElementById('addVendor').onclick = async () => {
   const name = document.getElementById('nvName').value.trim();
   if (!name) { toast('請填廠商名稱'); return; }
-  const code = document.getElementById('nvCode').value.trim()
-    || 'V' + Date.now().toString(36).toUpperCase().slice(-6);
+  const code = document.getElementById('nvCode').value.trim();   // 留空由伺服器依序編號
+  const btn = document.getElementById('addVendor');
+  btn.disabled = true;                                           // 連按兩下會建成兩筆
   try {
-    await API.post('/api/admin/vendors', { code, name });
+    const r = await API.post('/api/admin/vendors', { code, name });
     document.getElementById('nvName').value = '';
     document.getElementById('nvCode').value = '';
-    toast('已新增廠商');
+    toast(`已新增 ${r.vendor.name}（${r.vendor.code}）`);
     await load();
   } catch (e) { toast('新增失敗：' + e.message); }
+  finally { btn.disabled = false; }
 };
 
 document.getElementById('setPw').onclick = async () => {

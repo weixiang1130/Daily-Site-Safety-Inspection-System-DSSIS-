@@ -169,6 +169,24 @@ const json = (data: unknown, init: ResponseInit = {}) =>
 
 const fail = (status: number, detail: string) => json({ detail }, { status });
 
+/** 同名廠商：忽略大小寫與前後空白。停用的重複紀錄排後面，填報才會對到還在用的那一筆。 */
+const vendorsNamed = (name: string) => db.sql`
+  SELECT id, code, name, active FROM vendors
+  WHERE LOWER(TRIM(name)) = LOWER(${name}) ORDER BY active DESC, id`;
+
+/** 建立廠商，代碼依序編號（V001、V002…）。填報與管理頁共用，編法才會一致。 */
+async function createVendor(name: string) {
+  const [row] = await db.sql`
+    INSERT INTO vendors (code, name, active)
+    VALUES ('TMP-' || gen_random_uuid()::text, ${name}, TRUE)
+    RETURNING id`;
+  // LPAD 超過長度會截斷（1000 變 100），所以補零長度至少取編號本身的位數
+  const [vendor] = await db.sql`
+    UPDATE vendors SET code = 'V' || LPAD(id::text, GREATEST(3, LENGTH(id::text)), '0')
+    WHERE id = ${row.id} RETURNING id, code, name`;
+  return vendor;
+}
+
 const TZ = "Asia/Taipei";
 
 /** 台北時區的今天（YYYY-MM-DD）。伺服器跑 UTC，直接用 toISOString 會差一天。 */
@@ -1706,23 +1724,12 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
       if (name.length > 128) return fail(400, "廠商名稱過長");
 
       // 比對時忽略大小寫與前後空白，避免同一家廠商因輸入差異被建成兩筆
-      const found = await db.sql`
-        SELECT id, code, name FROM vendors WHERE LOWER(TRIM(name)) = LOWER(${name})`;
-      if (found.length) {
-        if (!found[0].active) {
-          await db.sql`UPDATE vendors SET active = TRUE WHERE id = ${found[0].id}`;
-        }
-        return json({ ...found[0], created: false });
+      const [same] = await vendorsNamed(name);
+      if (same) {
+        if (!same.active) await db.sql`UPDATE vendors SET active = TRUE WHERE id = ${same.id}`;
+        return json({ id: same.id, code: same.code, name: same.name, created: false });
       }
-
-      const [row] = await db.sql`
-        INSERT INTO vendors (code, name, active)
-        VALUES ('TMP-' || gen_random_uuid()::text, ${name}, TRUE)
-        RETURNING id`;
-      const [vendor] = await db.sql`
-        UPDATE vendors SET code = 'V' || LPAD(id::text, 3, '0')
-        WHERE id = ${row.id} RETURNING id, code, name`;
-      return json({ ...vendor, created: true });
+      return json({ ...(await createVendor(name)), created: true });
     }
 
     if (p === "/api/forms") {
@@ -2063,8 +2070,22 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
 
       if (p === "/api/admin/vendors" && method === "POST") {
         const b = await req.json();
+        const code = String(b.code ?? "").trim();
+        const name = String(b.name ?? "").trim();
+        if (!name) return fail(400, "廠商名稱不可空白");
+        if (name.length > 128) return fail(400, "廠商名稱過長");
+        if (code.length > 32) return fail(400, "廠商代碼過長");
+        const [same] = await vendorsNamed(name);
+        if (same && same.code !== code) {
+          if (same.active) return fail(409, `「${same.name}」已經有了（${same.code}），不用再新增`);
+          if (!code) {                     // 停用過的同一家：恢復原本那筆，不另建
+            await db.sql`UPDATE vendors SET active = TRUE WHERE id = ${same.id}`;
+            return json({ ok: true, vendor: { id: same.id, code: same.code, name: same.name } });
+          }
+        }
+        if (!code) return json({ ok: true, vendor: await createVendor(name) });
         const [row] = await db.sql`
-          INSERT INTO vendors (code, name, active) VALUES (${b.code}, ${b.name}, TRUE)
+          INSERT INTO vendors (code, name, active) VALUES (${code}, ${name}, TRUE)
           ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, active = TRUE
           RETURNING id, code, name`;
         return json({ ok: true, vendor: row });
@@ -2073,11 +2094,21 @@ async function handle(req: Request, _ctx: Context): Promise<Response> {
       const vendorMatch = /^\/api\/admin\/vendors\/(\d+)$/.exec(p);
       if (vendorMatch && (method === "PATCH" || method === "POST")) {
         const b = await req.json();
+        const id = parseInt(vendorMatch[1], 10);
+        const name = b.name == null ? null : String(b.name).trim();
+        if (name === "") return fail(400, "廠商名稱不可空白");
+        const [cur] = await db.sql`SELECT name FROM vendors WHERE id = ${id}`;
+        if (!cur) return fail(404, "查無此廠商");
+        // 只在真的改名時擋：已經重複的那幾筆，按儲存不該跳錯誤
+        if (name && name.toLowerCase() !== String(cur.name).trim().toLowerCase()) {
+          const same = (await vendorsNamed(name)).find((v: any) => v.active && v.id !== id);
+          if (same) return fail(409, `「${same.name}」已經有了（${same.code}），不能改成同名`);
+        }
         await db.sql`
           UPDATE vendors SET
-            name = COALESCE(${b.name ?? null}, name),
+            name = COALESCE(${name}, name),
             active = COALESCE(${b.active ?? null}, active)
-          WHERE id = ${parseInt(vendorMatch[1], 10)}`;
+          WHERE id = ${id}`;
         return json({ ok: true });
       }
 

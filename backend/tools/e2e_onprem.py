@@ -1365,6 +1365,34 @@ def s17_today_feed():
     ok("今日動態：未登入 401", lambda: anon("GET", "/api/today-feed").status == 401)
 
 
+def s18b_vendors():
+    """系統管理的廠商：依序編號、擋同名、停用；填報對到還在用的那一筆。"""
+    add = lambda name, code="": call("POST", "/api/admin/vendors", {"code": code, "name": name})  # noqa: E731
+    name = f"E2E廠商{int(time.time())}"
+    a = add(name)
+    v = (a.data or {}).get("vendor") or {}
+    ok("廠商：代碼留空依序編號（跟填報自動建檔同一套）",
+       lambda: a.status == 200 and v["code"] == f"V{v['id']:03d}", a.data)
+    r = add(f" {name.lower()} ")
+    ok("廠商：同名擋下並說是哪一筆", lambda: r.status == 409 and v["code"] in r.data["detail"], r.data)
+    ok("廠商：名稱空白不收", add("  ").status == 400)
+    b = add(name + "乙", "E2E" + str(int(time.time())))
+    bid = b.data["vendor"]["id"]
+    ok("廠商：自己填的代碼照用", lambda: b.status == 200 and b.data["vendor"]["code"].startswith("E2E"), b.data)
+    r = call("POST", f"/api/admin/vendors/{bid}", {"name": name})
+    ok("廠商：不能改成別家的名稱", lambda: r.status == 409 and v["code"] in r.data["detail"], r.data)
+    ok("廠商：名稱沒變按儲存照樣成功",
+       call("POST", f"/api/admin/vendors/{bid}", {"name": name + "乙"}).status == 200)
+    call("POST", f"/api/admin/vendors/{v['id']}", {"active": False})
+    ids = lambda: [x["id"] for x in call("GET", "/api/vendors").data]  # noqa: E731
+    ok("廠商：停用後不在清單", lambda: v["id"] not in ids() and bid in ids())
+    r = add(name)
+    ok("廠商：停用過的同名恢復原本那筆，不另建",
+       lambda: r.status == 200 and r.data["vendor"]["id"] == v["id"] and v["id"] in ids(), r.data)
+    for i in (v["id"], bid):
+        call("POST", f"/api/admin/vendors/{i}", {"active": False})
+
+
 def s19_site_scope():
     """依工地隔離：別的工地的人看不到、改不到這個工地的缺失、單據、PDF、清單、看板與監視器；
     同工地的人照常；沒綁工地的非管理員什麼都沒有。另含 /health、設備讀數、自動登入目標檢查。"""
@@ -1697,7 +1725,7 @@ def s21_site_integrations():
     S = ADMIN
 
 
-SECTIONS = [s01_login, s02_worklog_push, s03_coordination_signing, s04_inspection_void, s05_legacy_flow,
+SECTIONS = [s01_login, s18b_vendors, s02_worklog_push, s03_coordination_signing, s04_inspection_void, s05_legacy_flow,
             s06_learning, s07_worklog_day, s08_edit_coordination, s09_closed_finding_edit, s10_pipeline_audit,
             s11_multi_photo, s12a_pdf_per_revision, s12b_revision_guard, s12c_void_rules, s12d_dispositions,
             s12e_finish_failure, s12f_export_cursor, s12g_query_and_cache, s12h_completed_docs, s12i_misc,
